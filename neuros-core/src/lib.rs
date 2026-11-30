@@ -8,6 +8,7 @@ pub mod builder;
 pub mod dedupe;
 pub mod device;
 pub mod overrides;
+pub mod rate;
 pub mod rawdisk;
 pub mod reader;
 pub mod scan;
@@ -25,6 +26,7 @@ pub use device::{
     AddLayout, DeviceInfo, Drive, PlannedAdd, Source, WriteOptions, WriteReport, add_files, inspect, plan_add,
     write_database,
 };
+pub use rate::Rate;
 pub use rawdisk::SwapMode;
 pub use scan::{ScanItem, ScanOptions, scan};
 

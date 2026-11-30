@@ -11,6 +11,8 @@
   Lossless / Voice, WMA made by ffmpeg (the player's decoder needs the
   superframe layout Microsoft's encoder writes), and WAV that isn't 8/16-bit PCM or has a tag chunk
   (`LIST`, `id3 `) before the audio.
+- Copying to the Neuros (Add files, Sync) shows the transfer speed and
+  time left, in the GUI progress bar and on the CLI.
 
 ## [0.1.0-beta.3] - 2026-11-26
 

@@ -419,8 +419,10 @@ fn main() -> Result<()> {
                 dry_run: false,
             };
             let fallback = ScanOptions { music_dir: String::new(), include_recordings: true, placeholders: true };
+            let mut rate = neuros_core::Rate::new();
             let r = neuros_core::add_files(vfs.as_ref(), &info, &plan, &opts, &fallback, |d, t| {
-                eprint!("\rcopying {:.1}/{:.1} MB", d as f64 / 1e6, t as f64 / 1e6);
+                let r = rate.update(d, t).map(|r| format!(", {r}")).unwrap_or_default();
+                eprint!("\rcopying {:.1}/{:.1} MB{r}   ", d as f64 / 1e6, t as f64 / 1e6);
             })?;
             eprintln!();
             vfs.finish().context("flushing to disk")?;
@@ -504,8 +506,10 @@ fn main() -> Result<()> {
                 dry_run: false,
             };
             let fallback = ScanOptions { music_dir: String::new(), include_recordings: true, placeholders: true };
+            let mut rate = neuros_core::Rate::new();
             let r = neuros_core::sync::apply_sync(vfs.as_ref(), &info, &plan, delete, &opts, &fallback, |d, t| {
-                eprint!("\rcopying {:.1}/{:.1} MB", d as f64 / 1e6, t as f64 / 1e6);
+                let r = rate.update(d, t).map(|r| format!(", {r}")).unwrap_or_default();
+                eprint!("\rcopying {:.1}/{:.1} MB{r}   ", d as f64 / 1e6, t as f64 / 1e6);
             })?;
             eprintln!();
             vfs.finish().context("flushing to disk")?;

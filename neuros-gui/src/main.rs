@@ -188,6 +188,15 @@ struct Job {
     rx: Receiver<Msg>,
     cancel: Arc<AtomicBool>,
     label: &'static str,
+    /// Copy jobs: speed and time left.
+    rate: neuros_core::Rate,
+    rate_text: Option<String>,
+}
+
+impl Job {
+    fn new(rx: Receiver<Msg>, cancel: Arc<AtomicBool>, label: &'static str) -> Self {
+        Job { rx, cancel, label, rate: neuros_core::Rate::new(), rate_text: None }
+    }
 }
 
 struct App {
@@ -402,7 +411,7 @@ impl App {
             let _ = tx.send(Msg::Detected(detect_devices()));
             ctx.request_repaint();
         });
-        self.job = Some(Job { rx, cancel: Arc::new(AtomicBool::new(false)), label: "Looking for the Neuros" });
+        self.job = Some(Job::new(rx, Arc::new(AtomicBool::new(false)), "Looking for the Neuros"));
     }
 
     fn detected(&mut self, found: Vec<PathBuf>) {
@@ -482,7 +491,7 @@ impl App {
             let _ = tx.send(Msg::Loaded(res));
             ctx.request_repaint();
         });
-        self.job = Some(Job { rx, cancel: Arc::new(AtomicBool::new(false)), label: "Reading the database" });
+        self.job = Some(Job::new(rx, Arc::new(AtomicBool::new(false)), "Reading the database"));
     }
 
     fn loaded(&mut self, l: Loaded) {
@@ -552,7 +561,7 @@ impl App {
         self.progress = (0, 0);
         self.items.clear();
         self.scanned = Some(src);
-        self.job = Some(Job { rx, cancel, label: "Scanning" });
+        self.job = Some(Job::new(rx, cancel, "Scanning"));
         let where_ = if self.music.is_empty() { "whole device".to_string() } else { self.music.clone() };
         self.say(format!("Scanning {where_} (paths as {})", drive.prefix()));
     }
@@ -581,7 +590,7 @@ impl App {
             let _ = tx.send(Msg::WriteDone(res));
             ctx.request_repaint();
         });
-        self.job = Some(Job { rx, cancel: Arc::new(AtomicBool::new(false)), label: "Writing database" });
+        self.job = Some(Job::new(rx, Arc::new(AtomicBool::new(false)), "Writing database"));
         self.say("Writing database...");
     }
 
@@ -590,7 +599,15 @@ impl App {
         let msgs: Vec<Msg> = job.rx.try_iter().collect();
         for m in msgs {
             match m {
-                Msg::Progress(d, t) => self.progress = (d, t),
+                Msg::Progress(d, t) => {
+                    self.progress = (d, t);
+                    // copy jobs report kB
+                    if let Some(job) = self.job.as_mut().filter(|j| j.label == "Copying")
+                        && let Some(r) = job.rate.update(d as u64 * 1024, t as u64 * 1024)
+                    {
+                        job.rate_text = Some(r);
+                    }
+                }
                 Msg::ScanDone(r) => {
                     self.job = None;
                     match r {
@@ -1158,11 +1175,16 @@ impl App {
             let (d, t) = self.progress;
             if t > 0 {
                 let text = if job.label == "Copying" {
-                    format!("Copying {:.1} / {:.1} MB", d as f64 / 1024.0, t as f64 / 1024.0)
+                    let mut s = format!("Copying {:.1} / {:.1} MB", d as f64 / 1024.0, t as f64 / 1024.0);
+                    if let Some(r) = &job.rate_text {
+                        s.push_str(" · ");
+                        s.push_str(r);
+                    }
+                    s
                 } else {
                     format!("{} {d}/{t}", job.label)
                 };
-                ui.add(egui::ProgressBar::new(d as f32 / t as f32).desired_width(320.0).text(text));
+                ui.add(egui::ProgressBar::new(d as f32 / t as f32).desired_width(420.0).text(text));
             } else {
                 ui.label(format!("{}…", job.label));
             }
@@ -1507,7 +1529,7 @@ impl App {
         self.progress = (0, 0);
         self.items.clear();
         self.scanned = None;
-        self.job = Some(Job { rx, cancel: Arc::new(AtomicBool::new(false)), label: "Copying" });
+        self.job = Some(Job::new(rx, Arc::new(AtomicBool::new(false)), "Copying"));
         self.say("Copying music to the device…");
     }
 
@@ -1983,7 +2005,7 @@ impl App {
             let _ = tx.send(Msg::EditsSaved(res));
             ctx.request_repaint();
         });
-        self.job = Some(Job { rx, cancel: Arc::new(AtomicBool::new(false)), label: "Saving edits" });
+        self.job = Some(Job::new(rx, Arc::new(AtomicBool::new(false)), "Saving edits"));
         self.say("Saving edits…");
     }
 
@@ -2031,7 +2053,7 @@ impl App {
             ctx.request_repaint();
         });
         self.progress = (0, 0);
-        self.job = Some(Job { rx, cancel, label: "Comparing" });
+        self.job = Some(Job::new(rx, cancel, "Comparing"));
     }
 
     fn start_sync(&mut self, ctx: &egui::Context, plan: SyncPlan, delete_extra: bool) {
@@ -2070,7 +2092,7 @@ impl App {
         self.progress = (0, 0);
         self.items.clear();
         self.scanned = None;
-        self.job = Some(Job { rx, cancel: Arc::new(AtomicBool::new(false)), label: "Copying" });
+        self.job = Some(Job::new(rx, Arc::new(AtomicBool::new(false)), "Copying"));
         self.say("Syncing…");
     }
 
@@ -2321,7 +2343,7 @@ impl App {
             ctx.request_repaint();
         });
         self.progress = (0, 0);
-        self.job = Some(Job { rx, cancel, label: "Comparing" });
+        self.job = Some(Job::new(rx, cancel, "Comparing"));
     }
 
     fn start_fix_text(&mut self, ctx: &egui::Context) {
@@ -2344,7 +2366,7 @@ impl App {
         self.progress = (0, 0);
         self.items.clear();
         self.scanned = None;
-        self.job = Some(Job { rx, cancel: Arc::new(AtomicBool::new(false)), label: "Writing" });
+        self.job = Some(Job::new(rx, Arc::new(AtomicBool::new(false)), "Writing"));
         self.say("Fixing text…");
     }
 
@@ -2494,7 +2516,7 @@ impl App {
         self.progress = (0, 0);
         self.items.clear();
         self.scanned = None;
-        self.job = Some(Job { rx, cancel: Arc::new(AtomicBool::new(false)), label: "Deleting" });
+        self.job = Some(Job::new(rx, Arc::new(AtomicBool::new(false)), "Deleting"));
         self.say("Deleting…");
     }
 
