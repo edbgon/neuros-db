@@ -26,7 +26,8 @@ const HEADER: [u8; 16] = guid(0x75B22630, 0x668E, 0x11CF, [0xA6, 0xD9, 0x00, 0xA
 const FILE_PROPERTIES: [u8; 16] = guid(0x8CABDCA1, 0xA947, 0x11CF, [0x8E, 0xE4, 0x00, 0xC0, 0x0C, 0x20, 0x53, 0x65]);
 const STREAM_PROPERTIES: [u8; 16] = guid(0xB7DC0791, 0xA9B7, 0x11CF, [0x8E, 0xE6, 0x00, 0xC0, 0x0C, 0x20, 0x53, 0x65]);
 const AUDIO_MEDIA: [u8; 16] = guid(0xF8699E40, 0x5B4D, 0x11CF, [0xA8, 0xFD, 0x00, 0x80, 0x5F, 0x5C, 0x44, 0x2B]);
-const CONTENT_DESCRIPTION: [u8; 16] = guid(0x75B22633, 0x668E, 0x11CF, [0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C]);
+const CONTENT_DESCRIPTION: [u8; 16] =
+    guid(0x75B22633, 0x668E, 0x11CF, [0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C]);
 const EXT_CONTENT_DESCRIPTION: [u8; 16] =
     guid(0xD2D0A440, 0xE307, 0x11D2, [0x97, 0xF0, 0x00, 0xA0, 0xC9, 0x5E, 0xA8, 0x50]);
 const CONTENT_ENCRYPTION: [u8; 16] = guid(0x2211B3FB, 0xBD23, 0x11D2, [0xB4, 0xB7, 0x00, 0xA0, 0xC9, 0x55, 0xFC, 0x6E]);
@@ -58,7 +59,7 @@ fn u64_at(b: &[u8], o: usize) -> Option<u64> {
 
 /// UTF-16LE, stopping at a NUL; None if empty.
 fn utf16(b: &[u8]) -> Option<String> {
-    let units: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
+    let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&u| u != 0).collect();
     let s = String::from_utf16_lossy(&units).trim().to_string();
     (!s.is_empty()).then_some(s)
 }
@@ -77,7 +78,7 @@ pub fn read<R: Read + Seek + ?Sized>(r: &mut R) -> Result<AsfInfo, String> {
         return Err("not a WMA (ASF) file".into());
     }
     let size = u64_at(&head, 16).unwrap_or(0);
-    if size < 30 || size > MAX_HEADER {
+    if !(30..=MAX_HEADER).contains(&size) {
         return Err("WMA header has an unexpected size".into());
     }
     let mut body = vec![0u8; (size - 30) as usize];
@@ -175,9 +176,9 @@ pub fn unplayable(info: &AsfInfo) -> Option<&'static str> {
         None => Some("no audio stream found"),
         // The Neuros decoder needs superframes (0x0002) and variable block
         // sizes (0x0004), as Microsoft's encoder writes; ffmpeg writes 0x0001.
-        Some(0x0161) if info.enc_options.is_some_and(|o| o & 0x0006 != 0x0006) => {
-            Some("WMA made by ffmpeg or a similar encoder; the Neuros decoder can't play it (re-encode with neuros-wma, or use MP3/Ogg)")
-        }
+        Some(0x0161) if info.enc_options.is_some_and(|o| o & 0x0006 != 0x0006) => Some(
+            "WMA made by ffmpeg or a similar encoder; the Neuros decoder can't play it (re-encode with neuros-wma, or use MP3/Ogg)",
+        ),
         _ => None,
     }
 }

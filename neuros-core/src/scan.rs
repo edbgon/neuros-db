@@ -284,7 +284,9 @@ pub fn flac_unplayable<R: std::io::Read + std::io::Seek + ?Sized>(r: &mut R) -> 
     } else if bps > 24 {
         Some(format!("{bps}-bit FLAC; the Neuros plays up to 24-bit"))
     } else if max_block > 4608 {
-        Some(format!("FLAC with {max_block}-sample blocks; the Neuros plays block sizes up to 4608 (re-encode with flac's default settings)"))
+        Some(format!(
+            "FLAC with {max_block}-sample blocks; the Neuros plays block sizes up to 4608 (re-encode with flac's default settings)"
+        ))
     } else {
         None
     }

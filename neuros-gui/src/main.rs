@@ -1425,7 +1425,10 @@ fn sorted_rows(mut keyed: Vec<(usize, bool, Track)>, (col, desc): (SortCol, bool
 fn pick_audio_files() -> Option<Vec<PathBuf>> {
     rfd::FileDialog::new()
         .set_title("Add music to the Neuros")
-        .add_filter("MP3 / Ogg Vorbis / WMA / WAV / FLAC", &["mp3", "MP3", "ogg", "OGG", "wma", "WMA", "wav", "WAV", "flac", "FLAC"])
+        .add_filter(
+            "MP3 / Ogg Vorbis / WMA / WAV / FLAC",
+            &["mp3", "MP3", "ogg", "OGG", "wma", "WMA", "wav", "WAV", "flac", "FLAC"],
+        )
         .pick_files()
 }
 
