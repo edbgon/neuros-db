@@ -18,7 +18,7 @@ On Linux, *Options → Add to the application menu* adds it to your menu.
 ## Features
 
 - Build the database from the MP3, Ogg, WMA, WAV and FLAC files on the Neuros
-  (FLAC needs the bobris firmware).
+  (FLAC needs the [bobris firmware](#bobris-firmware)).
 - Add files or folders from the computer.
 - Sync a music folder from the computer. Files already on the Neuros under
   other names are recognised and not copied again.
@@ -32,6 +32,13 @@ On Linux, *Options → Add to the application menu* adds it to your menu.
 The database is backed up before every write, to
 `~/.local/share/neuros-db/backups`. Music files that are deleted or
 overwritten can't be restored.
+
+## bobris firmware
+
+[bobris firmware](https://github.com/edbgon/neuros-firmware) is a modified
+Neuros firmware (based on 2.23) that adds FLAC playback, fixes WMA, Ogg and
+battery problems, and runs faster. neuros-db works with it and with the
+official firmware; FLAC files only play with bobris.
 
 ## Hard disk on a USB-IDE adapter
 
