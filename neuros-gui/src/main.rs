@@ -809,7 +809,7 @@ impl App {
             let has_db = self.info.as_ref().is_some_and(|i| i.existing.is_some());
             if ui
                 .add_enabled(can_add, egui::Button::new("➕ Add files…"))
-                .on_hover_text("Copy MP3/Ogg files onto the Neuros and add them to the database. You can also drop files or folders onto the window.")
+                .on_hover_text("Copy MP3/Ogg/WMA/WAV/FLAC files onto the Neuros and add them to the database. You can also drop files or folders onto the window.")
                 .clicked()
                 && let Some(files) = pick_audio_files()
             {
@@ -817,7 +817,7 @@ impl App {
             }
             if ui
                 .add_enabled(can_add, egui::Button::new("📁 Add folders…"))
-                .on_hover_text("Copy every MP3/Ogg file in the chosen folders, subfolders included.")
+                .on_hover_text("Copy every MP3/Ogg/WMA/WAV/FLAC file in the chosen folders, subfolders included.")
                 .clicked()
                 && let Some(dirs) = pick_music_folders()
             {
@@ -864,7 +864,7 @@ impl App {
             ui.separator();
             if ui
                 .add_enabled(can_add, egui::Button::new("🔍 Scan device"))
-                .on_hover_text("Read every MP3/Ogg file on the Neuros. Then Write builds a fresh database from them.")
+                .on_hover_text("Read every MP3/Ogg/WMA/WAV/FLAC file on the Neuros. Then Write builds a fresh database from them.")
                 .clicked()
             {
                 let ctx = ui.ctx().clone();
@@ -1425,7 +1425,7 @@ fn sorted_rows(mut keyed: Vec<(usize, bool, Track)>, (col, desc): (SortCol, bool
 fn pick_audio_files() -> Option<Vec<PathBuf>> {
     rfd::FileDialog::new()
         .set_title("Add music to the Neuros")
-        .add_filter("MP3 / Ogg Vorbis", &["mp3", "MP3", "ogg", "OGG"])
+        .add_filter("MP3 / Ogg Vorbis / WMA / WAV / FLAC", &["mp3", "MP3", "ogg", "OGG", "wma", "WMA", "wav", "WAV", "flac", "FLAC"])
         .pick_files()
 }
 
@@ -1447,7 +1447,7 @@ impl App {
         let any_dir = paths.iter().any(|p| p.is_dir());
         let plan = neuros_core::plan_add(&paths, &AddLayout::ByTags, &music_root, self.placeholders);
         if plan.is_empty() {
-            self.say("No MP3 or Ogg files in what was chosen.");
+            self.say("No MP3, Ogg, WMA, WAV or FLAC files in what was chosen.");
             return;
         }
         match &mut self.add {

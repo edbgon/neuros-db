@@ -56,7 +56,7 @@ enum Cmd {
     Disks,
     /// Show what is known about a device.
     Info(Target),
-    /// Scan for MP3/Ogg files and list what would go in the database.
+    /// Scan for MP3/Ogg/WMA/WAV/FLAC files and list what would go in the database.
     Scan(ScanArgs),
     /// Scan and write a new database to the device.
     Build {
@@ -89,7 +89,7 @@ enum Cmd {
     Dump(Target),
     /// Check the device's audio database for consistency.
     Verify(Target),
-    /// Copy MP3/Ogg files (or folders) onto the device and update the database.
+    /// Copy MP3/Ogg/WMA/WAV/FLAC files (or folders) onto the device and update the database.
     Add {
         #[command(flatten)]
         target: Target,

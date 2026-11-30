@@ -1,4 +1,4 @@
-//! Scanning a folder on the device for MP3 / Ogg Vorbis files.
+//! Scanning a folder on the device for MP3, Ogg Vorbis, WMA, WAV and FLAC files.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,7 +11,9 @@ use crate::device::Drive;
 use crate::vfs::{self, Vfs};
 use crate::{Error, Result, Track};
 
-pub const EXTENSIONS: [&str; 2] = ["mp3", "ogg"];
+pub const EXTENSIONS: [&str; 5] = ["mp3", "ogg", "wma", "wav", "flac"];
+/// lofty has no ASF reader; WMA files carry this marker and go to crate::asf.
+pub const WMA: FileType = FileType::Custom("wma");
 /// Device directories that never contain music to index.
 const SKIP_DIRS: [&str; 5] = ["woid_db", "woid_sync", "woid_hisi", "system volume information", "$recycle.bin"];
 pub const RECORD_DIR: &str = "WOID_RECORD";
@@ -87,6 +89,9 @@ fn audio_type(name: &str) -> Option<FileType> {
     if !EXTENSIONS.iter().any(|x| ext.eq_ignore_ascii_case(x)) {
         return None;
     }
+    if ext.eq_ignore_ascii_case("wma") {
+        return Some(WMA);
+    }
     FileType::from_ext(ext.to_ascii_lowercase())
 }
 
@@ -119,6 +124,24 @@ pub fn read_tags(
 ) -> TagInfo {
     let stem = file_name.rsplit_once('.').map(|(s, _)| s).unwrap_or(file_name);
     let mut t = TagInfo::default();
+    if ft == WMA {
+        return read_wma(reader, stem, placeholders);
+    }
+    // WAV: the Neuros's parser is strict, so say when a file won't play.
+    let reader = reader.map(|mut r| {
+        if ft == FileType::Wav
+            && let Some(why) = wav_unplayable(&mut *r)
+        {
+            t.warnings.push(why);
+        }
+        if ft == FileType::Flac
+            && let Some(why) = flac_unplayable(&mut *r)
+        {
+            t.warnings.push(why);
+        }
+        let _ = r.seek(std::io::SeekFrom::Start(0));
+        r
+    });
     let parsed =
         reader.map_err(|e| e.to_string()).and_then(|r| Probe::with_file_type(r, ft).read().map_err(|e| e.to_string()));
     let mut title = None;
@@ -152,6 +175,119 @@ pub fn read_tags(
     }
     t.title = title.unwrap_or_else(|| sanitize_text(stem));
     t
+}
+
+fn read_wma(reader: Result<Box<dyn vfs::ReadSeek + '_>>, stem: &str, placeholders: bool) -> TagInfo {
+    let mut t = TagInfo::default();
+    let clean = |v: Option<String>| v.map(|s| crate::textfix::repair(&sanitize_text(&s))).filter(|s| !s.is_empty());
+    let mut title = None;
+    match reader.map_err(|e| e.to_string()).and_then(|mut r| crate::asf::read(&mut *r)) {
+        Ok(i) => {
+            if let Some(why) = crate::asf::unplayable(&i) {
+                t.warnings.push(why.into());
+            }
+            t.duration_secs = i.duration_secs;
+            if t.duration_secs == 0 {
+                t.warnings.push("could not determine duration".into());
+            }
+            if i.title.is_none() && i.artist.is_none() && i.album.is_none() {
+                t.warnings.push("no tags; using file name as title".into());
+            }
+            title = clean(i.title);
+            t.artist = clean(i.artist);
+            t.album = clean(i.album);
+            t.genre = clean(i.genre);
+            t.track_no = i.track_no;
+            t.disc = i.disc;
+        }
+        Err(e) => t.warnings.push(format!("could not read file: {e}")),
+    }
+    if placeholders {
+        t.artist.get_or_insert_with(|| "Unknown Artist".into());
+        t.album.get_or_insert_with(|| "Unknown Album".into());
+        t.genre.get_or_insert_with(|| "Unknown Genre".into());
+    }
+    t.title = title.unwrap_or_else(|| sanitize_text(stem));
+    t
+}
+
+/// Why the Neuros won't play this WAV, if it won't.  Its parser (firmware
+/// DECODER__wavfirst.c) wants "fmt " as the first chunk, PCM (format 1)
+/// with 8 or 16 bits, and nothing but "fact" between "fmt " and "data".
+/// Tag chunks ("LIST", "id3 ") written before the audio make it give up
+/// (the bobris firmware skips them).
+pub fn wav_unplayable<R: std::io::Read + std::io::Seek + ?Sized>(r: &mut R) -> Option<String> {
+    use std::io::SeekFrom;
+    let mut h = [0u8; 36];
+    r.seek(SeekFrom::Start(0)).ok()?;
+    if r.read_exact(&mut h).is_err() || &h[0..4] != b"RIFF" || &h[8..12] != b"WAVE" {
+        return Some("not a RIFF WAVE file; the Neuros can't play it".into());
+    }
+    if &h[12..16] != b"fmt " {
+        return Some(format!(
+            "WAV starts with a \"{}\" chunk before \"fmt \"; the Neuros can't play it",
+            String::from_utf8_lossy(&h[12..16]).trim()
+        ));
+    }
+    let fmt_len = u32::from_le_bytes(h[16..20].try_into().ok()?) as u64;
+    let tag = u16::from_le_bytes([h[20], h[21]]);
+    let bits = u16::from_le_bytes([h[34], h[35]]);
+    if tag != 1 {
+        return Some(format!("WAV is not plain PCM (format 0x{tag:04X}); the Neuros plays only 8/16-bit PCM"));
+    }
+    if bits != 8 && bits != 16 {
+        return Some(format!("{bits}-bit WAV; the Neuros plays only 8/16-bit PCM"));
+    }
+    let mut pos = 20 + fmt_len + (fmt_len & 1);
+    for _ in 0..64 {
+        let mut c = [0u8; 8];
+        r.seek(SeekFrom::Start(pos)).ok()?;
+        if r.read_exact(&mut c).is_err() {
+            return Some("WAV has no data chunk".into());
+        }
+        let len = u32::from_le_bytes(c[4..8].try_into().ok()?) as u64;
+        match &c[0..4] {
+            b"data" => return None,
+            b"fact" => pos += 8 + len + (len & 1),
+            other => {
+                return Some(format!(
+                    "WAV has a \"{}\" chunk (tags?) before the audio; Neuros firmware up to \
+                     2.28 can't play it (bobris firmware can)",
+                    String::from_utf8_lossy(other).trim()
+                ));
+            }
+        }
+    }
+    Some("WAV has no data chunk".into())
+}
+
+/// Why the bobris firmware's FLAC decoder (DECODER/flac/FLAC_dec.c) won't
+/// play this file, if it won't: it handles the FLAC "subset" up to 48 kHz,
+/// 2 channels, 24 bits and 4608-sample blocks. Reads STREAMINFO only.
+pub fn flac_unplayable<R: std::io::Read + std::io::Seek + ?Sized>(r: &mut R) -> Option<String> {
+    use std::io::SeekFrom;
+    let mut h = [0u8; 42];
+    r.seek(SeekFrom::Start(0)).ok()?;
+    r.read_exact(&mut h).ok()?;
+    if &h[0..4] != b"fLaC" || (h[4] & 0x7F) != 0 {
+        return Some("not a valid FLAC file (no STREAMINFO)".into());
+    }
+    let si = &h[8..];
+    let max_block = u16::from_be_bytes([si[2], si[3]]);
+    let rate = (u32::from(si[10]) << 12) | (u32::from(si[11]) << 4) | (u32::from(si[12]) >> 4);
+    let channels = ((si[12] >> 1) & 7) + 1;
+    let bps = (((si[12] & 1) << 4) | (si[13] >> 4)) + 1;
+    if channels > 2 {
+        Some(format!("FLAC with {channels} channels; the Neuros plays mono and stereo only"))
+    } else if rate > 48000 {
+        Some(format!("FLAC at {} kHz; the Neuros plays up to 48 kHz", rate / 1000))
+    } else if bps > 24 {
+        Some(format!("{bps}-bit FLAC; the Neuros plays up to 24-bit"))
+    } else if max_block > 4608 {
+        Some(format!("FLAC with {max_block}-sample blocks; the Neuros plays block sizes up to 4608 (re-encode with flac's default settings)"))
+    } else {
+        None
+    }
 }
 
 /// Audio type from a file name, if it's one the Neuros plays.

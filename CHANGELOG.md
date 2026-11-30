@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+- FLAC files are indexed (tags from Vorbis comments). Only the bobris
+  firmware plays FLAC; files it can't play (over 48 kHz, more than 2
+  channels, non-subset block sizes) get a warning.
+- WMA and WAV files are indexed too (the Neuros firmware plays both). WMA
+  tags and length are read from the ASF header.
+- Warnings for files the Neuros can't play: copy-protected WMA, WMA Pro /
+  Lossless / Voice, WMA made by ffmpeg (the player's decoder needs the
+  superframe layout Microsoft's encoder writes), and WAV that isn't 8/16-bit PCM or has a tag chunk
+  (`LIST`, `id3 `) before the audio.
+
 ## [0.1.0-beta.3] - 2026-11-26
 
 - Delete tracks from the Neuros: select them, then *🗑 Delete from Neuros…*

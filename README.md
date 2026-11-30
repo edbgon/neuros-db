@@ -17,7 +17,8 @@ On Linux, *Options → Add to the application menu* adds it to your menu.
 
 ## Features
 
-- Build the database from the MP3 and Ogg files on the Neuros.
+- Build the database from the MP3, Ogg, WMA, WAV and FLAC files on the Neuros
+  (FLAC needs the bobris firmware).
 - Add files or folders from the computer.
 - Sync a music folder from the computer. Files already on the Neuros under
   other names are recognised and not copied again.

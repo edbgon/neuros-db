@@ -484,7 +484,7 @@ pub struct PlannedAdd {
     pub tags: crate::scan::TagInfo,
 }
 
-/// All MP3/Ogg files in `dir` and below (sorted).
+/// All MP3/Ogg/WMA/WAV/FLAC files in `dir` and below (sorted).
 pub fn collect_audio_files(dir: &std::path::Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = walkdir::WalkDir::new(dir)
         .into_iter()

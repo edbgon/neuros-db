@@ -3,6 +3,7 @@
 //! Format reference: positron's developer guide (doc/database.html,
 //! mdb.html, sai.html, pai.html, quirks.html).
 
+pub mod asf;
 pub mod builder;
 pub mod dedupe;
 pub mod device;
