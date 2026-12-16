@@ -12,6 +12,7 @@ pub mod rate;
 pub mod rawdisk;
 pub mod reader;
 pub mod scan;
+pub mod songmap;
 pub mod sync;
 pub mod templates;
 pub mod textfix;

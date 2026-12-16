@@ -81,6 +81,10 @@ enum DriveChoice {
 
 enum Msg {
     Progress(usize, usize),
+    /// A job moved to its next step (new progress label).
+    Phase(&'static str),
+    /// A line for the log.
+    Note(String),
     ScanDone(Result<Vec<ScanItem>, String>),
     WriteDone(Result<WriteReport, String>),
     AddDone(Result<WriteReport, String>),
@@ -608,6 +612,14 @@ impl App {
                         job.rate_text = Some(r);
                     }
                 }
+                Msg::Phase(label) => {
+                    if let Some(job) = self.job.as_mut() {
+                        job.label = label;
+                        job.rate_text = None;
+                    }
+                    self.progress = (0, 0);
+                }
+                Msg::Note(t) => self.say(t),
                 Msg::ScanDone(r) => {
                     self.job = None;
                     match r {
@@ -2082,6 +2094,22 @@ impl App {
                         ctx.request_repaint();
                     },
                 )?;
+                // song maps for the bobris firmware's Song Map screen; a
+                // failure here doesn't fail the sync
+                let _ = tx.send(Msg::Phase("Song maps"));
+                let pairs = neuros_core::songmap::sync_pairs(&plan, &rep);
+                let never = AtomicBool::new(false);
+                let note = match neuros_core::songmap::update(fs.as_ref(), &pairs, &never, |d, t| {
+                    let _ = tx.send(Msg::Progress(d, t));
+                    ctx.request_repaint();
+                }) {
+                    Ok(m) => format!(
+                        "Song maps: {} songs mapped ({} decoded now), {} not decodable (WMA or damaged).",
+                        m.mapped, m.decoded, m.failed
+                    ),
+                    Err(e) => format!("Song maps failed: {e}"),
+                };
+                let _ = tx.send(Msg::Note(note));
                 fs.finish()?;
                 Ok::<_, neuros_core::Error>(rep)
             })()

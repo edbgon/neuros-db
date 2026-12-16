@@ -13,6 +13,9 @@
   (`LIST`, `id3 `) before the audio.
 - Copying to the Neuros (Add files, Sync) shows the transfer speed and
   time left, in the GUI progress bar and on the CLI.
+- Song maps for the bobris firmware's Song Map screen: a sync decodes each
+  song once (MP3, Ogg, FLAC, WAV) and writes `songmap.dat`. CLI:
+  `--no-songmap`, and `neuros-db songmap` to make them without syncing.
 
 ## [0.1.0-beta.3] - 2026-11-26
 

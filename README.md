@@ -27,6 +27,7 @@ On Linux, *Options → Add to the application menu* adds it to your menu.
 - Find and remove duplicate songs.
 - Repair `?` left by old taggers (`Don?t` → `Don't`).
 - Albums → Artists menu (firmware 2.14+).
+- Song maps for the bobris firmware's *Song Map* screen, made during sync.
 - Works with the hard disk on a USB-IDE adapter (see below).
 
 The database is backed up before every write, to
@@ -39,6 +40,15 @@ overwritten can't be restored.
 Neuros firmware (based on 2.23) that adds FLAC playback, fixes WMA, Ogg and
 battery problems, and runs faster. neuros-db works with it and with the
 official firmware; FLAC files only play with bobris.
+
+**Song maps.** bobris can show the playing song as a loudness picture and
+jump to any spot in it (Now Playing → Right → *Song Map*). The player is too
+slow to work these out itself, so a sync decodes each song on the computer
+(MP3, Ogg, FLAC, WAV; not WMA) and writes the maps to `songmap.dat` on the
+Neuros, about 136 bytes per song. Maps are kept in
+`~/.config/neuros-db/songmap-cache.dat` too, so each song is decoded
+once (about 0.2 s, on all cores). `--no-songmap` skips this;
+`neuros-db songmap <target> ~/Music` makes the maps without syncing.
 
 ## Hard disk on a USB-IDE adapter
 
@@ -54,7 +64,8 @@ choose *Hard disk on USB-IDE adapter* in the GUI, or give the CLI the device
     neuros-db scan     <target>               # what a rebuild would write
     neuros-db build    <target> [--dry-run]   # rebuild the database
     neuros-db add      <target> FILES|DIRS    # copy music on
-    neuros-db sync     <target> ~/Music [--delete] [--dry-run]
+    neuros-db sync     <target> ~/Music [--delete] [--dry-run] [--no-songmap]
+    neuros-db songmap  <target> ~/Music       # song maps only (bobris)
     neuros-db edit     <target> --match X --artist Y
     neuros-db delete   <target> --match X [--yes]
     neuros-db dupes    <target> [--delete] [--dry-run]

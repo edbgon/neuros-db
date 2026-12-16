@@ -48,4 +48,7 @@ program code. No code from NeurosDBM is used.
 ## Rust crates
 
 Binaries also include the Rust crates listed in `Cargo.lock`, each under its
-own license (mostly MIT and/or Apache-2.0).
+own license (mostly MIT and/or Apache-2.0). The audio decoders used for song
+maps are [Symphonia](https://github.com/pdeljanov/Symphonia), under the
+Mozilla Public License 2.0, unmodified; its source is at that address and on
+crates.io.

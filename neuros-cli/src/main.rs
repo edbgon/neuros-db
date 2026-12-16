@@ -160,6 +160,19 @@ enum Cmd {
         /// Don't back up the current WOID_DB first.
         #[arg(long)]
         no_backup: bool,
+        /// Don't make song maps (the bobris firmware's Song Map screen).
+        #[arg(long)]
+        no_songmap: bool,
+    },
+    /// Make song maps (songmap.dat) for a device already synced from PC_FOLDER.
+    Songmap {
+        #[command(flatten)]
+        target: Target,
+        /// Music folder on this computer.
+        pc_folder: PathBuf,
+        /// Device folder it was synced into.
+        #[arg(long, default_value = "MUSIC")]
+        to: String,
     },
     /// Edit database fields of tracks whose title/artist/album/path contains MATCH.
     /// Edits are stored on the device and survive rescans.
@@ -259,6 +272,23 @@ fn do_scan(vfs: &dyn Vfs, info: &mut DeviceInfo, a: &ScanArgs, src: &Source) -> 
     })?;
     eprintln!();
     Ok(items)
+}
+
+fn songmaps(vfs: &dyn Vfs, pairs: &[(PathBuf, String)], cancel: &AtomicBool) -> Result<()> {
+    let mut phase = 0;
+    let r = neuros_core::songmap::update(vfs, pairs, cancel, |d, t| {
+        if d == t && phase == 0 {
+            phase = 1;
+            eprintln!("\rsong maps: checked {t} songs");
+        } else if phase == 0 && d % 50 == 0 {
+            eprint!("\rsong maps: checking {d}/{t}");
+        } else if phase == 1 {
+            eprint!("\rsong maps: decoding {d}/{t}   ");
+        }
+    })?;
+    eprintln!();
+    println!("song maps: {} songs mapped ({} decoded now), {} not decodable (WMA or damaged)", r.mapped, r.decoded, r.failed);
+    Ok(())
 }
 
 fn print_info(info: &DeviceInfo) {
@@ -434,7 +464,7 @@ fn main() -> Result<()> {
             }
             println!("added {} file(s); database has {} tracks", r.added.len(), r.tracks_written);
         }
-        Cmd::Sync { target, pc_folder, to, delete, keep_dupes, dry_run, no_backup } => {
+        Cmd::Sync { target, pc_folder, to, delete, keep_dupes, dry_run, no_backup, no_songmap } => {
             let (_, vfs, info) = open(&target, !dry_run)?;
             print_info(&info);
             let cancel = AtomicBool::new(false);
@@ -512,8 +542,37 @@ fn main() -> Result<()> {
                 eprint!("\rcopying {:.1}/{:.1} MB{r}   ", d as f64 / 1e6, t as f64 / 1e6);
             })?;
             eprintln!();
+            if !no_songmap {
+                let pairs = neuros_core::songmap::sync_pairs(&plan, &r);
+                songmaps(vfs.as_ref(), &pairs, &cancel)?;
+            }
             vfs.finish().context("flushing to disk")?;
             println!("copied {}, removed {}; database has {} tracks", r.added.len(), r.deleted.len(), r.tracks_written);
+        }
+        Cmd::Songmap { target, pc_folder, to } => {
+            let (_, vfs, info) = open(&target, true)?;
+            print_info(&info);
+            let cancel = AtomicBool::new(false);
+            let known = info
+                .existing
+                .as_ref()
+                .map(|db| db.tracks().iter().map(|t| t.to_track()).collect::<Vec<_>>())
+                .unwrap_or_default();
+            let plan =
+                neuros_core::sync::plan_sync(vfs.as_ref(), &known, &pc_folder, &to, true, true, &cancel, |d, t| {
+                    if d % 50 == 0 || d == t {
+                        eprint!("\rcomparing {d}/{t}");
+                    }
+                })?;
+            eprintln!();
+            let pairs: Vec<_> = plan
+                .entries
+                .iter()
+                .filter(|e| e.action == neuros_core::sync::SyncAction::Unchanged)
+                .map(|e| (e.host.clone(), e.dest.clone()))
+                .collect();
+            songmaps(vfs.as_ref(), &pairs, &cancel)?;
+            vfs.finish().context("flushing to disk")?;
         }
         Cmd::FixText { target, dry_run, no_backup } => {
             let (_, vfs, info) = open(&target, !dry_run)?;
