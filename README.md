@@ -28,6 +28,8 @@ On Linux, *Options → Add to the application menu* adds it to your menu.
 - Repair `?` left by old taggers (`Don?t` → `Don't`).
 - Albums → Artists menu (firmware 2.14+).
 - Song maps for the bobris firmware's *Song Map* screen, made during sync.
+- Synced lyrics for its *Lyrics* screen: from `.lrc` files, lyrics tags, and
+  optionally LRCLIB.
 - Works with the hard disk on a USB-IDE adapter (see below).
 
 The database is backed up before every write, to
@@ -50,6 +52,25 @@ Neuros, about 136 bytes per song. Maps are kept in
 once (about 0.2 s, on all cores). `--no-songmap` skips this;
 `neuros-db songmap <target> ~/Music` makes the maps without syncing.
 
+**Lyrics.** bobris shows synced lyrics as the song plays (Now Playing →
+Right → *Lyrics*). A sync gathers them for every song, in this order: an
+`.lrc` file next to the song (same name), LRC text in the song's lyrics tag,
+and, if you tick *look up missing ones on LRCLIB* (CLI: `--lrclib`), the free
+[LRCLIB](https://lrclib.net) database. LRCLIB is sent only artist, title,
+album and length; neuros-db asks about 85 songs a minute, as LRCLIB asks
+clients to, and keeps every answer in `~/.config/neuros-db/lyrics-cache/`,
+so each song is asked once (songs it didn't have are asked again after 30
+days). The first run over a big library takes a while; Cancel (or Ctrl-C)
+stops it and the next run goes on where it stopped. The lyrics go to
+`lyrics.dat` on the Neuros, as plain ASCII. `--no-lyrics` skips this;
+`neuros-db lyrics <target> ~/Music [--lrclib]` gathers them without
+syncing. In the GUI, the Sync dialog has a switch for song maps and for
+lyrics, and after *Compare*, *Song maps only* and *Lyrics only* buttons.
+The track list marks songs that have lyrics (♪ column; *Only without
+lyrics* shows the rest). Select songs and click *🎤 Find lyrics…* to look
+just those up on LRCLIB and pick the right version of each; the choice is
+kept by later syncs.
+
 ## Hard disk on a USB-IDE adapter
 
 The Neuros stores its disk byte-swapped, so a computer can't mount it when
@@ -64,8 +85,9 @@ choose *Hard disk on USB-IDE adapter* in the GUI, or give the CLI the device
     neuros-db scan     <target>               # what a rebuild would write
     neuros-db build    <target> [--dry-run]   # rebuild the database
     neuros-db add      <target> FILES|DIRS    # copy music on
-    neuros-db sync     <target> ~/Music [--delete] [--dry-run] [--no-songmap]
+    neuros-db sync     <target> ~/Music [--delete] [--dry-run] [--no-songmap] [--no-lyrics] [--lrclib]
     neuros-db songmap  <target> ~/Music       # song maps only (bobris)
+    neuros-db lyrics   <target> ~/Music [--lrclib]   # lyrics only (bobris)
     neuros-db edit     <target> --match X --artist Y
     neuros-db delete   <target> --match X [--yes]
     neuros-db dupes    <target> [--delete] [--dry-run]

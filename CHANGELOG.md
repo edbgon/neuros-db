@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+- Synced lyrics for the bobris firmware's Lyrics screen: a sync gathers
+  them from `.lrc` files next to the songs and from lyrics tags, and with
+  *look up missing ones on LRCLIB* (CLI `--lrclib`) from lrclib.net (paced,
+  each song asked once, answers cached). Written to `lyrics.dat`. CLI:
+  `--no-lyrics`, and `neuros-db lyrics` to gather them without syncing.
+- The Sync dialog has switches for song maps and lyrics, and *Song maps
+  only* / *Lyrics only* buttons to make them without copying anything.
+  Cancel during a sync now stops the lyrics step (what was found is kept).
+- The track list shows which songs have lyrics (♪), with an *Only without
+  lyrics* filter. *🎤 Find lyrics…* looks the selected songs up on LRCLIB and
+  lets you pick the right lyrics for each; picks are kept by later syncs.
+
 ## [0.1.0-beta.4] - 2026-12-16
 
 - FLAC files are indexed (tags from Vorbis comments). Only the bobris

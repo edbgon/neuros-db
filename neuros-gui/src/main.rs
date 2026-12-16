@@ -11,7 +11,7 @@ use neuros_core::device::default_backup_dir;
 use neuros_core::rawdisk::{RawDisk, list_disks};
 use neuros_core::scan::normalize_rel;
 use neuros_core::vfs;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use neuros_core::Track;
 use neuros_core::dedupe::{DupGroup, Relation};
@@ -90,6 +90,12 @@ enum Msg {
     AddDone(Result<WriteReport, String>),
     SyncPlanned(Result<SyncPlan, String>),
     SyncDone(Result<WriteReport, String>),
+    /// "Song maps only" / "Lyrics only" finished.
+    ExtrasDone(Result<(), String>),
+    /// "Find lyrics" looked the selected songs up.
+    LyricsFound(Result<Vec<FindRow>, String>),
+    /// Chosen lyrics written: the Neuros paths that have them now.
+    LyricsSaved(Result<Vec<String>, String>),
     EditsSaved(Result<WriteReport, String>),
     DupesFound(Result<Vec<DupGroup>, String>),
     DupesDeleted(Result<WriteReport, String>),
@@ -98,6 +104,25 @@ enum Msg {
     /// Background read of the device and its database finished.
     Loaded(Result<Box<Loaded>, String>),
     TextFixed(Result<(usize, WriteReport), String>),
+}
+
+/// One song in the "Find lyrics" dialog.
+struct FindRow {
+    /// Path on the Neuros.
+    dev: String,
+    /// "Artist - Title (m:ss)" as in the database.
+    label: String,
+    secs: u32,
+    cands: Vec<neuros_core::lyrics::Candidate>,
+    /// Candidate to use; None = leave the song as it is.
+    pick: Option<usize>,
+    /// The lookup failed (network); select the song again later.
+    error: Option<String>,
+}
+
+/// State of the "Find lyrics" dialog.
+struct FindDialog {
+    rows: Vec<FindRow>,
 }
 
 /// State of the "Find duplicates" dialog.
@@ -164,6 +189,24 @@ struct EditBuf {
 }
 
 const SYNC_FOLDER_FILE: &str = "sync-folder";
+/// Exists when "look up lyrics on LRCLIB" is on.
+const LRCLIB_FILE: &str = "lrclib-on";
+/// Exist when sync should skip song maps / lyrics (both are on by default).
+const NO_SONGMAPS_FILE: &str = "songmaps-off";
+const NO_LYRICS_FILE: &str = "lyrics-off";
+
+/// Creates (on) or removes (off) a flag file in the config folder.
+fn set_flag(name: &str, on: bool) {
+    let f = config_file(name);
+    if on {
+        if let Some(d) = f.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(&f, b"");
+    } else {
+        let _ = std::fs::remove_file(&f);
+    }
+}
 
 /// State of the "Add music" dialog.
 struct AddDialog {
@@ -186,6 +229,8 @@ struct Loaded {
     top_dirs: Vec<String>,
     music: String,
     tracks: Vec<Track>,
+    /// Songs with lyrics in lyrics.dat (lyrics::norm_path form).
+    lyrics: HashSet<String>,
 }
 
 struct Job {
@@ -210,6 +255,11 @@ struct App {
     options_open: bool,
     /// Device tracks (indices) waiting for "really delete?".
     confirm_delete: Option<Vec<usize>>,
+    /// Songs on the Neuros with lyrics (lyrics::norm_path form).
+    lyric_paths: HashSet<String>,
+    /// Device table: only songs without lyrics.
+    no_lyrics_only: bool,
+    find: Option<FindDialog>,
     mode: Mode,
     root: String,
     raw_path: String,
@@ -228,6 +278,11 @@ struct App {
     rename_files: bool,
     backup: bool,
     artist_albums: bool,
+    /// Sync also asks LRCLIB for synced lyrics.
+    lrclib: bool,
+    /// Sync makes song maps / gathers lyrics (bobris firmware screens).
+    songmaps: bool,
+    lyrics: bool,
 
     items: Vec<ScanItem>,
     scanned: Option<Source>,
@@ -364,10 +419,16 @@ impl App {
             rename_files: true,
             backup: true,
             artist_albums: false,
+            lrclib: config_file(LRCLIB_FILE).exists(),
+            songmaps: !config_file(NO_SONGMAPS_FILE).exists(),
+            lyrics: !config_file(NO_LYRICS_FILE).exists(),
             items: Vec::new(),
             scanned: None,
             filter: String::new(),
             only_warnings: false,
+            lyric_paths: HashSet::new(),
+            no_lyrics_only: false,
+            find: None,
             job: None,
             progress: (0, 0),
             confirm_write: false,
@@ -489,7 +550,8 @@ impl App {
                         .as_ref()
                         .map(|db| db.tracks().iter().map(|t| t.to_track()).collect())
                         .unwrap_or_default();
-                    Box::new(Loaded { info, top_dirs, music, tracks })
+                    let lyrics = neuros_core::lyrics::paths_with_lyrics(fs.as_ref());
+                    Box::new(Loaded { info, top_dirs, music, tracks, lyrics })
                 })
                 .map_err(|e| e.to_string());
             let _ = tx.send(Msg::Loaded(res));
@@ -499,7 +561,8 @@ impl App {
     }
 
     fn loaded(&mut self, l: Loaded) {
-        let Loaded { info, top_dirs, music, tracks } = l;
+        let Loaded { info, top_dirs, music, tracks, lyrics } = l;
+        self.lyric_paths = lyrics;
         if let Some(e) = &info.existing_error {
             self.say(format!("Existing database could not be read ({e}); it will be replaced."));
         }
@@ -746,6 +809,49 @@ impl App {
                             self.say(format!("Sync failed: {e}"));
                             self.inspect();
                         }
+                    }
+                }
+                Msg::ExtrasDone(r) => {
+                    self.job = None;
+                    if let Err(e) = r {
+                        self.say(format!("Failed: {e}"));
+                    }
+                    // the Lyrics column
+                    self.inspect();
+                }
+                Msg::LyricsFound(r) => {
+                    self.job = None;
+                    match r {
+                        Ok(rows) => {
+                            let found = rows.iter().filter(|r| !r.cands.is_empty()).count();
+                            let failed = rows.iter().filter(|r| r.error.is_some()).count();
+                            self.say(format!(
+                                "Find lyrics: LRCLIB has synced lyrics for {found} of {} songs.{}",
+                                rows.len(),
+                                if failed > 0 {
+                                    format!(
+                                        " {failed} couldn't be looked up (network trouble); select them again later."
+                                    )
+                                } else {
+                                    String::new()
+                                }
+                            ));
+                            self.find = Some(FindDialog { rows });
+                        }
+                        Err(e) => self.say(format!("Find lyrics failed: {e}")),
+                    }
+                }
+                Msg::LyricsSaved(r) => {
+                    self.job = None;
+                    match r {
+                        Ok(set) => {
+                            self.say(format!("Lyrics saved for {} songs.", set.len()));
+                            for p in set {
+                                self.lyric_paths.insert(neuros_core::lyrics::norm_path(&p));
+                            }
+                            self.data_gen += 1;
+                        }
+                        Err(e) => self.say(format!("Saving lyrics failed: {e}")),
                     }
                 }
                 Msg::EditsSaved(r) => {
@@ -1133,6 +1239,7 @@ impl App {
                     ui.label("");
                     ui.checkbox(&mut self.backup, "Back up the old database before writing");
                     ui.end_row();
+                    ui.end_row();
                 });
                 ui.add_space(6.0);
                 ui.strong("Hard disk on USB-IDE adapter");
@@ -1200,7 +1307,7 @@ impl App {
             } else {
                 ui.label(format!("{}…", job.label));
             }
-            if job.label == "Scanning" && ui.button("Cancel").clicked() {
+            if matches!(job.label, "Scanning" | "Lyrics" | "Finding lyrics") && ui.button("Cancel").clicked() {
                 job.cancel.store(true, Ordering::Relaxed);
             }
         });
@@ -1701,6 +1808,18 @@ impl App {
             if !self.selected.is_empty() && ui.button("Clear selection").clicked() {
                 self.selected.clear();
             }
+            ui.checkbox(&mut self.no_lyrics_only, "Only without lyrics")
+                .on_hover_text("Songs the bobris firmware's Lyrics screen has nothing for.");
+            if ui
+                .add_enabled(!self.selected.is_empty() && !self.busy(), egui::Button::new("🎤 Find lyrics…"))
+                .on_hover_text(
+                    "Look the selected songs up on LRCLIB (lrclib.net; sends their artist, title, album and length), \
+                     pick the right lyrics for each and put them on the Neuros. About 20-40 songs a minute.",
+                )
+                .clicked()
+            {
+                self.start_find_lyrics();
+            }
             ui.label("· click to select, Ctrl/Shift-click for more, then edit on the right");
         });
         let rows = self.device_rows();
@@ -1719,6 +1838,7 @@ impl App {
             .column(Column::initial(160.0).at_least(60.0).clip(true))
             .column(Column::initial(100.0).at_least(50.0).clip(true))
             .column(Column::exact(48.0))
+            .column(Column::exact(22.0))
             .column(Column::remainder().at_least(100.0).clip(true))
             .header(22.0, |mut h| {
                 use SortCol::*;
@@ -1729,10 +1849,13 @@ impl App {
                     ("Album", Album),
                     ("Genre", Genre),
                     ("Time", Time),
-                    ("Path on device", Path),
                 ] {
                     h.col(|ui| sort_header(ui, c, col, &mut self.device_sort));
                 }
+                h.col(|ui| {
+                    ui.label("♪").on_hover_text("Has synced lyrics (the bobris firmware's Lyrics screen)");
+                });
+                h.col(|ui| sort_header(ui, "Path on device", Path, &mut self.device_sort));
             })
             .body(|body| {
                 body.rows(20.0, rows.len(), |mut row| {
@@ -1761,6 +1884,11 @@ impl App {
                     });
                     row.col(|ui| {
                         ui.label(format!("{}:{:02}", t.duration_secs / 60, t.duration_secs % 60));
+                    });
+                    row.col(|ui| {
+                        if self.lyric_paths.contains(&neuros_core::lyrics::norm_path(&t.device_path)) {
+                            ui.label("♪").on_hover_text("Has synced lyrics");
+                        }
                     });
                     row.col(|ui| {
                         ui.label(&t.device_path);
@@ -1811,7 +1939,15 @@ impl App {
     fn device_rows(&mut self) -> Vec<usize> {
         use std::hash::{Hash, Hasher};
         let mut h = std::hash::DefaultHasher::new();
-        (self.data_gen, &self.filter, self.device_sort, self.device_tracks.len(), self.edits.to_text()).hash(&mut h);
+        (
+            self.data_gen,
+            &self.filter,
+            self.device_sort,
+            self.device_tracks.len(),
+            self.edits.to_text(),
+            self.no_lyrics_only,
+        )
+            .hash(&mut h);
         let key = h.finish();
         if let Some((k, rows)) = &self.device_rows_cache
             && *k == key
@@ -1881,6 +2017,11 @@ impl App {
         let f = self.filter.to_lowercase();
         (0..self.device_tracks.len())
             .filter(|&i| {
+                if self.no_lyrics_only
+                    && self.lyric_paths.contains(&neuros_core::lyrics::norm_path(&self.device_tracks[i].device_path))
+                {
+                    return false;
+                }
                 if f.is_empty() {
                     return true;
                 }
@@ -2068,6 +2209,35 @@ impl App {
         self.job = Some(Job::new(rx, cancel, "Comparing"));
     }
 
+    fn start_extras(&mut self, ctx: &egui::Context, plan: &SyncPlan, maps: bool, lyrics: bool) {
+        let Some(src) = self.source() else { return };
+        // the songs already on the Neuros as they are on the PC
+        let pairs: Vec<(PathBuf, String)> = plan
+            .entries
+            .iter()
+            .filter(|e| e.action == SyncAction::Unchanged)
+            .map(|e| (e.host.clone(), e.dest.clone()))
+            .collect();
+        let lrclib = self.lrclib;
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel2 = cancel.clone();
+        std::thread::spawn(move || {
+            let res = (|| {
+                let (fs, _) = src.open(true)?;
+                run_extras(fs.as_ref(), &pairs, maps, lyrics, lrclib, &cancel2, &tx, &ctx);
+                fs.finish()?;
+                Ok::<_, neuros_core::Error>(())
+            })()
+            .map_err(|e| e.to_string());
+            let _ = tx.send(Msg::ExtrasDone(res));
+            ctx.request_repaint();
+        });
+        self.progress = (0, 0);
+        self.job = Some(Job::new(rx, cancel, if maps { "Song maps" } else { "Lyrics" }));
+    }
+
     fn start_sync(&mut self, ctx: &egui::Context, plan: SyncPlan, delete_extra: bool) {
         let Some(src) = self.source() else { return };
         let opts = self.write_options();
@@ -2078,6 +2248,9 @@ impl App {
         };
         let (tx, rx) = channel();
         let ctx = ctx.clone();
+        let (lrclib, songmaps, lyrics) = (self.lrclib, self.songmaps, self.lyrics);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel2 = cancel.clone();
         std::thread::spawn(move || {
             let res = (|| {
                 let (fs, probe) = src.open(true)?;
@@ -2094,22 +2267,8 @@ impl App {
                         ctx.request_repaint();
                     },
                 )?;
-                // song maps for the bobris firmware's Song Map screen; a
-                // failure here doesn't fail the sync
-                let _ = tx.send(Msg::Phase("Song maps"));
                 let pairs = neuros_core::songmap::sync_pairs(&plan, &rep);
-                let never = AtomicBool::new(false);
-                let note = match neuros_core::songmap::update(fs.as_ref(), &pairs, &never, |d, t| {
-                    let _ = tx.send(Msg::Progress(d, t));
-                    ctx.request_repaint();
-                }) {
-                    Ok(m) => format!(
-                        "Song maps: {} songs mapped ({} decoded now), {} not decodable (WMA or damaged).",
-                        m.mapped, m.decoded, m.failed
-                    ),
-                    Err(e) => format!("Song maps failed: {e}"),
-                };
-                let _ = tx.send(Msg::Note(note));
+                run_extras(fs.as_ref(), &pairs, songmaps, lyrics, lrclib, &cancel2, &tx, &ctx);
                 fs.finish()?;
                 Ok::<_, neuros_core::Error>(rep)
             })()
@@ -2120,7 +2279,7 @@ impl App {
         self.progress = (0, 0);
         self.items.clear();
         self.scanned = None;
-        self.job = Some(Job::new(rx, Arc::new(AtomicBool::new(false)), "Copying"));
+        self.job = Some(Job::new(rx, cancel, "Copying"));
         self.say("Syncing…");
     }
 
@@ -2134,7 +2293,11 @@ impl App {
         let mode_raw = self.mode == Mode::Raw;
         let mut compare = false;
         let mut go: Option<(SyncPlan, bool)> = None;
+        let mut extras: Option<(SyncPlan, bool, bool)> = None;
         let mut close = false;
+        let songmaps = &mut self.songmaps;
+        let lyrics = &mut self.lyrics;
+        let lrclib = &mut self.lrclib;
         let d = self.sync.as_mut().unwrap();
         let resp = egui::Modal::new(egui::Id::unique("sync")).show(ctx, |ui| {
             ui.set_width(860.0);
@@ -2183,6 +2346,41 @@ impl App {
                     {
                         d.plan = None;
                     }
+                    ui.end_row();
+                    ui.label("Also:");
+                    ui.vertical(|ui| {
+                        if ui
+                            .checkbox(songmaps, "Make song maps (the bobris firmware's Song Map screen)")
+                            .on_hover_text("Decodes each new song once on this computer and writes songmap.dat to the Neuros.")
+                            .changed()
+                        {
+                            set_flag(NO_SONGMAPS_FILE, !*songmaps);
+                        }
+                        if ui
+                            .checkbox(lyrics, "Gather synced lyrics (the bobris firmware's Lyrics screen)")
+                            .on_hover_text("From .lrc files next to the songs and from lyrics tags; written to lyrics.dat on the Neuros.")
+                            .changed()
+                        {
+                            set_flag(NO_LYRICS_FILE, !*lyrics);
+                        }
+                        ui.add_enabled_ui(*lyrics, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add_space(24.0);
+                                if ui
+                                    .checkbox(lrclib, "and look up missing ones on LRCLIB (lrclib.net)")
+                                    .on_hover_text(
+                                        "Songs without an .lrc file or a lyrics tag are looked up by artist, title, album \
+                                         and length (that is all it is sent). About 85 songs a minute; each song is asked \
+                                         once, so the first time takes a while for a big library and later syncs only ask \
+                                         about new songs. Cancel stops it; the lyrics found so far are kept.",
+                                    )
+                                    .changed()
+                                {
+                                    set_flag(LRCLIB_FILE, *lrclib);
+                                }
+                            });
+                        });
+                    });
                     ui.end_row();
                 });
             });
@@ -2325,6 +2523,24 @@ impl App {
                     if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
                         go = Some((plan.clone(), d.delete_extra));
                     }
+                    ui.separator();
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Song maps only"))
+                        .on_hover_text("Make song maps for the songs already on the Neuros; copies nothing.")
+                        .clicked()
+                    {
+                        extras = Some((plan.clone(), true, false));
+                    }
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Lyrics only"))
+                        .on_hover_text(
+                            "Gather lyrics for the songs already on the Neuros (and with LRCLIB ticked, look up the \
+                             missing ones); copies nothing.",
+                        )
+                        .clicked()
+                    {
+                        extras = Some((plan.clone(), false, true));
+                    }
                 }
                 if ui.button("Cancel").clicked() {
                     close = true;
@@ -2339,12 +2555,239 @@ impl App {
         } else if let Some((plan, del)) = go {
             self.sync = None;
             self.start_sync(ctx, plan, del);
+        } else if let Some((plan, maps, lyr)) = extras {
+            self.start_extras(ctx, &plan, maps, lyr);
         } else if close {
             if let Some(job) = &self.job {
                 job.cancel.store(true, Ordering::Relaxed);
             }
             self.sync = None;
         }
+    }
+}
+
+/// Song maps and/or lyrics for these (PC file, Neuros path) pairs, as the
+/// last steps of a sync or on their own.  Failures are logged, not
+/// returned: the sync itself already succeeded.  Cancel stops the lyrics.
+#[allow(clippy::too_many_arguments)]
+fn run_extras(
+    fs: &dyn neuros_core::vfs::Vfs,
+    pairs: &[(PathBuf, String)],
+    songmaps: bool,
+    lyrics: bool,
+    lrclib: bool,
+    cancel: &AtomicBool,
+    tx: &std::sync::mpsc::Sender<Msg>,
+    ctx: &egui::Context,
+) {
+    if songmaps {
+        let _ = tx.send(Msg::Phase("Song maps"));
+        let never = AtomicBool::new(false);
+        let note = match neuros_core::songmap::update(fs, pairs, &never, |d, t| {
+            let _ = tx.send(Msg::Progress(d, t));
+            ctx.request_repaint();
+        }) {
+            Ok(m) => format!(
+                "Song maps: {} songs mapped ({} decoded now), {} not decodable (WMA or damaged).",
+                m.mapped, m.decoded, m.failed
+            ),
+            Err(e) => format!("Song maps failed: {e}"),
+        };
+        let _ = tx.send(Msg::Note(note));
+    }
+    if lyrics {
+        let _ = tx.send(Msg::Phase("Lyrics"));
+        let note = match neuros_core::lyrics::update(fs, pairs, lrclib, cancel, |d, t| {
+            let _ = tx.send(Msg::Progress(d, t));
+            ctx.request_repaint();
+        }) {
+            Ok(r) => format!(
+                "Lyrics: {} songs have synced lyrics ({} from .lrc files, {} from tags, {} from LRCLIB), {} without.{}",
+                r.with_lyrics,
+                r.from_files,
+                r.from_tags,
+                r.from_lrclib,
+                r.missing,
+                if r.failed > 0 {
+                    format!(" {} couldn't be looked up (network trouble); run it again to retry them.", r.failed)
+                } else {
+                    String::new()
+                }
+            ),
+            Err(_) if cancel.load(Ordering::Relaxed) => {
+                "Lyrics: stopped. The ones found so far are on the Neuros; run it again to go on.".to_string()
+            }
+            Err(e) => {
+                format!("Lyrics: stopped ({e}). The ones found so far are on the Neuros; run it again later to go on.")
+            }
+        };
+        let _ = tx.send(Msg::Note(note));
+    }
+}
+
+impl App {
+    /// "Find lyrics": LRCLIB's candidates for the selected songs.
+    fn start_find_lyrics(&mut self) {
+        let songs: Vec<(String, String, neuros_core::lyrics::SongInfo)> = self
+            .selected
+            .iter()
+            .map(|&i| {
+                let t = self.shown(i);
+                let info = neuros_core::lyrics::SongInfo {
+                    artist: t.artist.clone().unwrap_or_default(),
+                    title: t.title.clone(),
+                    album: t.album.clone().unwrap_or_default(),
+                    secs: t.duration_secs,
+                    tag_lrc: None,
+                };
+                let label =
+                    format!("{} - {} ({}:{:02})", info.artist, info.title, t.duration_secs / 60, t.duration_secs % 60);
+                (t.device_path.clone(), label, info)
+            })
+            .collect();
+        let (tx, rx) = channel();
+        let ctx = self.ctx.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c2 = cancel.clone();
+        std::thread::spawn(move || {
+            let mut lib = neuros_core::lyrics::LrcLib::new();
+            let mut rows = Vec::new();
+            let total = songs.len();
+            let mut failed_in_row = 0;
+            for (n, (dev, label, info)) in songs.into_iter().enumerate() {
+                let _ = tx.send(Msg::Progress(n, total));
+                ctx.request_repaint();
+                match lib.search(&info, &c2) {
+                    Ok(cands) => {
+                        failed_in_row = 0;
+                        // the best one when it is clearly this song
+                        let pick = cands.first().filter(|c| c.likely(info.secs)).map(|_| 0);
+                        rows.push(FindRow { dev, label, secs: info.secs, cands, pick, error: None });
+                    }
+                    Err(e) => {
+                        // cancelled, or LRCLIB/the network is down: stop;
+                        // either way the dialog shows what was found
+                        if c2.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        rows.push(FindRow {
+                            dev,
+                            label,
+                            secs: info.secs,
+                            cands: Vec::new(),
+                            pick: None,
+                            error: Some(e.to_string()),
+                        });
+                        failed_in_row += 1;
+                        if failed_in_row >= neuros_core::lyrics::MAX_FAILED_IN_ROW {
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = tx.send(Msg::LyricsFound(Ok(rows)));
+            ctx.request_repaint();
+        });
+        self.progress = (0, 0);
+        self.job = Some(Job::new(rx, cancel, "Finding lyrics"));
+    }
+
+    fn find_dialog(&mut self, ctx: &egui::Context) {
+        let Some(d) = self.find.as_mut() else { return };
+        let mut save = false;
+        let mut close = false;
+        let resp = egui::Modal::new(egui::Id::unique("findlyrics")).show(ctx, |ui| {
+            ui.set_width(820.0);
+            ui.heading("Find lyrics");
+            ui.label(
+                "Pick the right lyrics for each song (hover for the first lines). ✓ = LRCLIB's own match for the song. \
+                 A match is picked for you only when title, artist and length fit.",
+            );
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                egui::Grid::new("findgrid").num_columns(2).striped(true).spacing([12.0, 6.0]).show(ui, |ui| {
+                    for (r, row) in d.rows.iter_mut().enumerate() {
+                        ui.label(&row.label);
+                        if let Some(e) = &row.error {
+                            ui.colored_label(ui.visuals().warn_fg_color, "Lookup failed; select it again later")
+                                .on_hover_text(e);
+                        } else if row.cands.is_empty() {
+                            ui.weak("LRCLIB has no synced lyrics for this song");
+                        } else {
+                            let name = |c: &neuros_core::lyrics::Candidate, secs: u32| {
+                                let diff = c.secs as i64 - secs as i64;
+                                format!(
+                                    "{}{} - {} ({}) {}:{:02}{}",
+                                    if c.exact { "✓ " } else { "" },
+                                    c.artist,
+                                    c.title,
+                                    c.album,
+                                    c.secs / 60,
+                                    c.secs % 60,
+                                    if diff == 0 { String::new() } else { format!(" ({diff:+} s)") }
+                                )
+                            };
+                            let shown =
+                                row.pick.map_or("Leave as it is".to_string(), |k| name(&row.cands[k], row.secs));
+                            let cb = egui::ComboBox::from_id_salt(("findpick", r))
+                                .width(460.0)
+                                .selected_text(shown)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut row.pick, None, "Leave as it is");
+                                    for (k, c) in row.cands.iter().enumerate() {
+                                        ui.selectable_value(&mut row.pick, Some(k), name(c, row.secs))
+                                            .on_hover_text(c.preview(6));
+                                    }
+                                });
+                            if let Some(k) = row.pick {
+                                cb.response.on_hover_text(row.cands[k].preview(6));
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let n = d.rows.iter().filter(|r| r.pick.is_some()).count();
+                if ui.add_enabled(n > 0, egui::Button::new(format!("Put lyrics for {n} songs on the Neuros"))).clicked()
+                {
+                    save = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if resp.should_close() {
+            close = true;
+        }
+        if save {
+            let items: Vec<(String, String)> =
+                d.rows.iter().filter_map(|r| r.pick.map(|k| (r.dev.clone(), r.cands[k].lrc.clone()))).collect();
+            self.find = None;
+            self.start_save_lyrics(items);
+        } else if close {
+            self.find = None;
+        }
+    }
+
+    fn start_save_lyrics(&mut self, items: Vec<(String, String)>) {
+        let Some(src) = self.source() else { return };
+        let (tx, rx) = channel();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let res = (|| {
+                let (fs, _) = src.open(true)?;
+                neuros_core::lyrics::set_lyrics(fs.as_ref(), &items)?;
+                fs.finish()?;
+                Ok::<_, neuros_core::Error>(items.into_iter().map(|(d, _)| d).collect())
+            })()
+            .map_err(|e| e.to_string());
+            let _ = tx.send(Msg::LyricsSaved(res));
+            ctx.request_repaint();
+        });
+        self.job = Some(Job::new(rx, Arc::new(AtomicBool::new(false)), "Saving lyrics"));
     }
 }
 
@@ -2811,6 +3254,7 @@ impl eframe::App for App {
         self.dupes_dialog(&ctx);
         self.text_fix_dialog(&ctx);
         self.delete_dialog(&ctx);
+        self.find_dialog(&ctx);
 
         // Files or folders dropped onto the window → Add music.
         let dropped: Vec<PathBuf> = ctx.input(|i| {

@@ -7,6 +7,7 @@ pub mod asf;
 pub mod builder;
 pub mod dedupe;
 pub mod device;
+pub mod lyrics;
 pub mod overrides;
 pub mod rate;
 pub mod rawdisk;

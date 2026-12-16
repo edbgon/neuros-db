@@ -163,6 +163,30 @@ enum Cmd {
         /// Don't make song maps (the bobris firmware's Song Map screen).
         #[arg(long)]
         no_songmap: bool,
+        /// Don't gather synced lyrics (the bobris firmware's Lyrics screen).
+        #[arg(long)]
+        no_lyrics: bool,
+        /// Also look up synced lyrics on LRCLIB (lrclib.net) for songs with no
+        /// .lrc file or lyrics tag. Sends artist, title, album and length;
+        /// about 85 songs a minute, each asked once.
+        #[arg(long)]
+        lrclib: bool,
+    },
+    /// Gather synced lyrics (lyrics.dat) for a device already synced from
+    /// PC_FOLDER: .lrc files next to the songs, lyrics tags, and with
+    /// --lrclib, LRCLIB. Stop with Ctrl-C and run again to go on.
+    Lyrics {
+        #[command(flatten)]
+        target: Target,
+        /// Music folder on this computer.
+        pc_folder: PathBuf,
+        /// Device folder it was synced into.
+        #[arg(long, default_value = "MUSIC")]
+        to: String,
+        /// Also look up songs on LRCLIB (lrclib.net). Sends artist, title,
+        /// album and length; about 85 songs a minute, each asked once.
+        #[arg(long)]
+        lrclib: bool,
     },
     /// Make song maps (songmap.dat) for a device already synced from PC_FOLDER.
     Songmap {
@@ -272,6 +296,31 @@ fn do_scan(vfs: &dyn Vfs, info: &mut DeviceInfo, a: &ScanArgs, src: &Source) -> 
     })?;
     eprintln!();
     Ok(items)
+}
+
+fn lyrics(vfs: &dyn Vfs, pairs: &[(PathBuf, String)], online: bool, cancel: &AtomicBool) -> Result<()> {
+    let start = std::time::Instant::now();
+    let r = neuros_core::lyrics::update(vfs, pairs, online, cancel, |d, t| {
+        if d % 25 == 0 || d == t {
+            let left = if online && d > 0 && d < t {
+                let s = start.elapsed().as_secs_f64() / d as f64 * (t - d) as f64;
+                format!(", at most ~{} min left", (s / 60.0).ceil() as u64)
+            } else {
+                String::new()
+            };
+            eprint!("\rlyrics: {d}/{t}{left}      ");
+        }
+    });
+    eprintln!();
+    let r = r?;
+    println!(
+        "lyrics: {} songs have synced lyrics ({} from .lrc files, {} from tags, {} from LRCLIB; asked LRCLIB {} times now), {} without",
+        r.with_lyrics, r.from_files, r.from_tags, r.from_lrclib, r.asked, r.missing
+    );
+    if r.failed > 0 {
+        println!("lyrics: {} songs couldn't be looked up (network trouble); run again to retry them", r.failed);
+    }
+    Ok(())
 }
 
 fn songmaps(vfs: &dyn Vfs, pairs: &[(PathBuf, String)], cancel: &AtomicBool) -> Result<()> {
@@ -467,7 +516,7 @@ fn main() -> Result<()> {
             }
             println!("added {} file(s); database has {} tracks", r.added.len(), r.tracks_written);
         }
-        Cmd::Sync { target, pc_folder, to, delete, keep_dupes, dry_run, no_backup, no_songmap } => {
+        Cmd::Sync { target, pc_folder, to, delete, keep_dupes, dry_run, no_backup, no_songmap, no_lyrics, lrclib } => {
             let (_, vfs, info) = open(&target, !dry_run)?;
             print_info(&info);
             let cancel = AtomicBool::new(false);
@@ -545,9 +594,12 @@ fn main() -> Result<()> {
                 eprint!("\rcopying {:.1}/{:.1} MB{r}   ", d as f64 / 1e6, t as f64 / 1e6);
             })?;
             eprintln!();
+            let pairs = neuros_core::songmap::sync_pairs(&plan, &r);
             if !no_songmap {
-                let pairs = neuros_core::songmap::sync_pairs(&plan, &r);
                 songmaps(vfs.as_ref(), &pairs, &cancel)?;
+            }
+            if !no_lyrics {
+                lyrics(vfs.as_ref(), &pairs, lrclib, &cancel)?;
             }
             vfs.finish().context("flushing to disk")?;
             println!("copied {}, removed {}; database has {} tracks", r.added.len(), r.deleted.len(), r.tracks_written);
@@ -575,6 +627,31 @@ fn main() -> Result<()> {
                 .map(|e| (e.host.clone(), e.dest.clone()))
                 .collect();
             songmaps(vfs.as_ref(), &pairs, &cancel)?;
+            vfs.finish().context("flushing to disk")?;
+        }
+        Cmd::Lyrics { target, pc_folder, to, lrclib } => {
+            let (_, vfs, info) = open(&target, true)?;
+            print_info(&info);
+            let cancel = AtomicBool::new(false);
+            let known = info
+                .existing
+                .as_ref()
+                .map(|db| db.tracks().iter().map(|t| t.to_track()).collect::<Vec<_>>())
+                .unwrap_or_default();
+            let plan =
+                neuros_core::sync::plan_sync(vfs.as_ref(), &known, &pc_folder, &to, true, true, &cancel, |d, t| {
+                    if d % 50 == 0 || d == t {
+                        eprint!("\rcomparing {d}/{t}");
+                    }
+                })?;
+            eprintln!();
+            let pairs: Vec<_> = plan
+                .entries
+                .iter()
+                .filter(|e| e.action == neuros_core::sync::SyncAction::Unchanged)
+                .map(|e| (e.host.clone(), e.dest.clone()))
+                .collect();
+            lyrics(vfs.as_ref(), &pairs, lrclib, &cancel)?;
             vfs.finish().context("flushing to disk")?;
         }
         Cmd::FixText { target, dry_run, no_backup } => {
