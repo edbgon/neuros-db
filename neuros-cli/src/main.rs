@@ -287,7 +287,10 @@ fn songmaps(vfs: &dyn Vfs, pairs: &[(PathBuf, String)], cancel: &AtomicBool) -> 
         }
     })?;
     eprintln!();
-    println!("song maps: {} songs mapped ({} decoded now), {} not decodable (WMA or damaged)", r.mapped, r.decoded, r.failed);
+    println!(
+        "song maps: {} songs mapped ({} decoded now), {} not decodable (WMA or damaged)",
+        r.mapped, r.decoded, r.failed
+    );
     Ok(())
 }
 

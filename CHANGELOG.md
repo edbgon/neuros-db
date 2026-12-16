@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.0-beta.4] - 2026-12-16
+
 - FLAC files are indexed (tags from Vorbis comments). Only the bobris
   firmware plays FLAC; files it can't play (over 48 kHz, more than 2
   channels, non-subset block sizes) get a warning.
