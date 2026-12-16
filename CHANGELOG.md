@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.0-beta.5] - 2026-12-16
+
 - Synced lyrics for the bobris firmware's Lyrics screen: a sync gathers
   them from `.lrc` files next to the songs and from lyrics tags, and with
   *look up missing ones on LRCLIB* (CLI `--lrclib`) from lrclib.net (paced,
@@ -13,6 +15,12 @@
 - The track list shows which songs have lyrics (♪), with an *Only without
   lyrics* filter. *🎤 Find lyrics…* looks the selected songs up on LRCLIB and
   lets you pick the right lyrics for each; picks are kept by later syncs.
+  LRCLIB's own match for the song comes first (✓), then search results
+  ranked by title, artist and length, so title tracks don't pick another
+  song of the album.
+- LRCLIB hiccups (dropped connections, timeouts) are retried; a song that
+  still fails is skipped and asked again next run, and lyrics found so far
+  are always kept.
 
 ## [0.1.0-beta.4] - 2026-12-16
 
