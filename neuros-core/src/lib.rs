@@ -5,6 +5,7 @@
 
 pub mod asf;
 pub mod builder;
+pub mod charset;
 pub mod dedupe;
 pub mod device;
 pub mod lyrics;

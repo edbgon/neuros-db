@@ -20,11 +20,14 @@ pub struct BuildOptions {
     /// Write the firmware >= 2.14 Artist/Album sub-database
     /// (`artistalbum.*`, Albums → Artists menu) using NeurosDBM's layout.
     pub artist_albums: bool,
+    /// Keep accented letters (Latin-1) for firmware with the fonts
+    /// ([`crate::charset`]); off: ASCII only.
+    pub accents: bool,
 }
 
 impl Default for BuildOptions {
     fn default() -> Self {
-        Self { ignore_leading_the: true, artist_albums: false }
+        Self { ignore_leading_the: true, artist_albums: false, accents: false }
     }
 }
 
@@ -91,12 +94,18 @@ fn push_pai_module(b: &mut WordBuf, entries: &[u32]) -> u32 {
     start + 6
 }
 
-pub fn sort_key(s: &str, ignore_the: bool) -> String {
-    let l = s.trim().to_lowercase();
-    if ignore_the && let Some(rest) = l.strip_prefix("the ") {
-        return rest.trim_start().to_string();
+/// Sort key in the player's order ([`crate::charset::collate`]: case and
+/// accents ignored, Æ Ø Å after Z), "The " skipped if asked.
+pub fn sort_key(s: &str, ignore_the: bool) -> Vec<u8> {
+    let l = s.trim();
+    if ignore_the
+        && l.len() > 4
+        && let Some(the) = l.get(..4)
+        && the.eq_ignore_ascii_case("the ")
+    {
+        return crate::charset::collate(l[4..].trim_start());
     }
-    l
+    crate::charset::collate(l)
 }
 
 /// Distinct values of one access key, grouped case-insensitively.
@@ -132,8 +141,21 @@ fn index_key(tracks: &[Track], get: impl Fn(&Track) -> Option<&str>, ignore_the:
     }
 }
 
-fn opt_lower(s: &Option<String>) -> String {
-    s.as_deref().unwrap_or("").to_lowercase()
+fn opt_key(s: &Option<String>) -> Vec<u8> {
+    crate::charset::collate(s.as_deref().unwrap_or(""))
+}
+
+/// The track with its text as the player will get it (see [`BuildOptions::accents`]).
+fn fold_track(t: &Track, accents: bool) -> Track {
+    let f = |s: &str| crate::charset::fold(s, accents);
+    Track {
+        title: f(&t.title),
+        artist: t.artist.as_deref().map(f),
+        album: t.album.as_deref().map(f),
+        genre: t.genre.as_deref().map(f),
+        recording: t.recording.as_deref().map(f),
+        ..t.clone()
+    }
 }
 
 /// Build all files of the `audio` database.  `tracks` need not be sorted.
@@ -157,9 +179,12 @@ pub fn build_audio(tracks: &[Track], opts: &BuildOptions) -> Result<Vec<DbFile>>
         }
     }
 
+    let folded: Vec<Track> = tracks.iter().map(|t| fold_track(t, opts.accents)).collect();
+    let tracks = &folded[..];
+
     // Final track order = Songs menu order: by title, then path.
     let mut order: Vec<usize> = (0..tracks.len()).collect();
-    order.sort_by_cached_key(|&i| (tracks[i].title.to_lowercase(), tracks[i].device_path.to_lowercase()));
+    order.sort_by_cached_key(|&i| (sort_key(&tracks[i].title, false), tracks[i].device_path.to_lowercase()));
     let tracks: Vec<&Track> = order.iter().map(|&i| &tracks[i]).collect();
     let owned: Vec<Track> = tracks.iter().map(|t| (*t).clone()).collect();
 
@@ -233,7 +258,7 @@ pub fn build_audio(tracks: &[Track], opts: &BuildOptions) -> Result<Vec<DbFile>>
     // the order tracks are listed under that artist/album/genre.
     let album_order = |&ti: &usize| {
         let t = tracks[ti];
-        (t.disc.unwrap_or(0), t.track_no.unwrap_or(u32::MAX), t.title.to_lowercase(), ti)
+        (t.disc.unwrap_or(0), t.track_no.unwrap_or(u32::MAX), sort_key(&t.title, false), ti)
     };
     for (k, name) in AUDIO_CHILDREN.iter().enumerate() {
         let n_groups = keys[k].values.len();
@@ -253,7 +278,7 @@ pub fn build_audio(tracks: &[Track], opts: &BuildOptions) -> Result<Vec<DbFile>>
             }),
             "genre" => list.sort_by_cached_key(|&ti| {
                 let t = tracks[ti];
-                (sort_key(t.artist.as_deref().unwrap_or(""), the), opt_lower(&t.album), album_order(&ti))
+                (sort_key(t.artist.as_deref().unwrap_or(""), the), opt_key(&t.album), album_order(&ti))
             }),
             _ => {} // already in title order
         };

@@ -89,9 +89,10 @@ impl WordBuf {
 }
 
 /// Encode a string in `sz` format: null-padded to a word boundary, then
-/// terminated with a null word.  `"foo"` → `66 6f 6f 00 00 00`.
+/// terminated with a null word.  `"foo"` → `66 6f 6f 00 00 00`.  Text is
+/// Latin-1, one byte per character ([`crate::charset`]).
 pub fn sz_words(s: &str) -> Vec<u16> {
-    let mut bytes = s.as_bytes().to_vec();
+    let mut bytes = crate::charset::encode(s);
     if bytes.len() % 2 == 1 {
         bytes.push(0);
     }
@@ -99,11 +100,11 @@ pub fn sz_words(s: &str) -> Vec<u16> {
     bytes.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect()
 }
 
-/// Decode `sz` data: everything up to the first NUL byte.
+/// Decode `sz` data (Latin-1): everything up to the first NUL byte.
 pub fn decode_sz(words: &[u16]) -> String {
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    String::from_utf8_lossy(&bytes[..end]).into_owned()
+    crate::charset::decode(&bytes[..end])
 }
 
 /// Read a big-endian word at a word offset.

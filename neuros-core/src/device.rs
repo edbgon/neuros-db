@@ -88,6 +88,9 @@ pub struct DeviceInfo {
     /// Suggested setting for the Artist/Album menu, and why.
     pub artist_albums: bool,
     pub artist_albums_reason: String,
+    /// Suggested setting for accented letters (bobris fonts), and why.
+    pub accents: bool,
+    pub accents_reason: String,
     /// Field edits stored on the device (applied on every rebuild).
     pub overrides: crate::overrides::Overrides,
 }
@@ -188,6 +191,8 @@ pub fn inspect(vfs: &dyn Vfs, probe: Option<Probe>) -> DeviceInfo {
         None => (false, "firmware version unknown".to_string()),
     };
 
+    let (accents, accents_reason) = crate::charset::firmware_accents(firmware.as_deref());
+
     let db_dir_for_edits = db_dir.clone();
     DeviceInfo {
         location: vfs.describe(),
@@ -202,6 +207,8 @@ pub fn inspect(vfs: &dyn Vfs, probe: Option<Probe>) -> DeviceInfo {
         existing_error,
         artist_albums,
         artist_albums_reason,
+        accents,
+        accents_reason,
         overrides: crate::overrides::Overrides::load(vfs, db_dir_for_edits.as_deref()),
     }
 }

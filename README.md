@@ -30,6 +30,8 @@ On Linux, *Options → Add to the application menu* adds it to your menu.
 - Song maps for the bobris firmware's *Song Map* screen, made during sync.
 - Synced lyrics for its *Lyrics* screen: from `.lrc` files, lyrics tags, and
   optionally LRCLIB.
+- Accented letters (å ä ö æ ø é ñ ü ...) on the bobris firmware; plain ASCII
+  for other firmware.
 - Works with the hard disk on a USB-IDE adapter (see below).
 
 The database is backed up before every write, to
@@ -42,6 +44,16 @@ overwritten can't be restored.
 Neuros firmware (based on 2.23) that adds FLAC playback, fixes WMA, Ogg and
 battery problems, and runs faster. neuros-db works with it and with the
 official firmware; FLAC files only play with bobris.
+
+**Accented letters.** The Neuros fonts have only ASCII: other letters show
+as gaps, so neuros-db writes `Bjork` for `Björk`. bobris 11 and later draw
+the Latin-1 letters (ÆØÅ, ÄÖÜ, é, ñ, ç, ß and the rest of Western Europe's),
+so for it titles, artists, albums and lyrics keep them, and lists sort the
+way the player does: accents ignored (é with e), Æ Ø Å after Z (Norwegian
+and Danish order; Ä sorts with Æ, Ö with Ø). The setting follows the
+firmware in `version.txt`; *Accented letters* in the GUI options, or
+`--accents on|off`, overrides it. Letters outside Latin-1 are still
+transliterated (Ελλάδα → Ellada), and file names on the Neuros stay ASCII.
 
 **Song maps.** bobris can show the playing song as a loudness picture and
 jump to any spot in it (Now Playing → Right → *Song Map*). The player is too
@@ -62,7 +74,7 @@ clients to, and keeps every answer in `~/.config/neuros-db/lyrics-cache/`,
 so each song is asked once (songs it didn't have are asked again after 30
 days). The first run over a big library takes a while; Cancel (or Ctrl-C)
 stops it and the next run goes on where it stopped. The lyrics go to
-`lyrics.dat` on the Neuros, as plain ASCII. `--no-lyrics` skips this;
+`lyrics.dat` on the Neuros (with accented letters if those are on). `--no-lyrics` skips this;
 `neuros-db lyrics <target> ~/Music [--lrclib]` gathers them without
 syncing. In the GUI, the Sync dialog has a switch for song maps and for
 lyrics, and after *Compare*, *Song maps only* and *Lyrics only* buttons.

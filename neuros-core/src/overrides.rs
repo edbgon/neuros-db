@@ -96,7 +96,7 @@ impl Overrides {
             .unwrap_or_default()
     }
 
-    /// Set a field for one track (made ASCII-safe; empty clears
+    /// Set a field for one track (as the player can show it; empty clears
     /// artist/album/genre; an empty title is ignored).
     pub fn set(&mut self, device_path: &str, field: Field, value: &str) {
         let v = sanitize_text(value).replace('\t', " ");
@@ -184,7 +184,7 @@ mod tests {
         assert_eq!(o, o2);
         let mut t = track();
         o2.apply(&mut t);
-        assert_eq!(t.title, "New");
+        assert_eq!(t.title, "Néw"); // folded to ASCII only when written for other firmware
         assert_eq!(t.album, None);
         assert_eq!(t.artist.as_deref(), Some("A"));
         let mut o3 = o2.clone();

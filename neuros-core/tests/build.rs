@@ -115,3 +115,35 @@ fn large_build_exercises_escaping() {
         assert_eq!(t.keys[1], [format!("A{}", i % 700)]);
     }
 }
+
+#[test]
+fn accented_titles() {
+    let tracks = vec![
+        track("Åpent hav", Some("Ærlig Talt"), Some("Ørkenen"), 1),
+        track("Zulu", Some("Abba"), Some("Gold"), 1),
+        track("Écoute", Some("Édith"), Some("Gold"), 2),
+        track("ending", Some("Øystein"), Some("Øya"), 1),
+        track("abcæ x", Some("The Æ"), None, 3),
+    ];
+    let titles = |accents| {
+        let files = build_audio(&tracks, &BuildOptions { accents, ..Default::default() }).unwrap();
+        let db = load_database_from_files(&files, "audio").unwrap();
+        assert_eq!(verify(&db), Vec::<String>::new());
+        let artist = &db.children[1];
+        let artists: Vec<_> = artist.sai.iter().filter_map(|e| artist.mdb.records[&e.mdb].primary()).collect();
+        let mdb = &files.iter().find(|f| f.name == "audio.mdb").unwrap().bytes;
+        (db.tracks().iter().map(|t| t.title.clone()).collect::<Vec<_>>(), artists, mdb.clone())
+    };
+    // The player's order: accents ignored (É with E), Æ Ø Å after Z.
+    let (t, a, mdb) = titles(true);
+    assert_eq!(t, ["abcæ x", "Écoute", "ending", "Zulu", "Åpent hav"]);
+    assert_eq!(a, ["Abba", "Édith", "The Æ", "Ærlig Talt", "Øystein"]);
+    // One Latin-1 byte per letter.
+    assert!(mdb.windows(4).any(|w| w == [0xC5, b'p', b'e', b'n']), "Å as 0xC5");
+    assert!(!mdb.windows(2).any(|w| w == [0xC3, 0x85]), "no UTF-8");
+    // Without the fonts: ASCII.
+    let (t, a, mdb) = titles(false);
+    assert_eq!(t, ["abcae x", "Apent hav", "Ecoute", "ending", "Zulu"]);
+    assert_eq!(a, ["Abba", "The AE", "AErlig Talt", "Edith", "Oystein"]);
+    assert!(mdb.windows(5).any(|w| w == b"Apent"), "title in ASCII");
+}

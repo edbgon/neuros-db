@@ -278,6 +278,8 @@ struct App {
     rename_files: bool,
     backup: bool,
     artist_albums: bool,
+    /// Accented letters for the bobris fonts (else ASCII).
+    accents: bool,
     /// Sync also asks LRCLIB for synced lyrics.
     lrclib: bool,
     /// Sync makes song maps / gathers lyrics (bobris firmware screens).
@@ -419,6 +421,7 @@ impl App {
             rename_files: true,
             backup: true,
             artist_albums: false,
+            accents: false,
             lrclib: config_file(LRCLIB_FILE).exists(),
             songmaps: !config_file(NO_SONGMAPS_FILE).exists(),
             lyrics: !config_file(NO_LYRICS_FILE).exists(),
@@ -576,6 +579,7 @@ impl App {
         self.top_dirs = top_dirs;
         self.music = music;
         self.artist_albums = info.artist_albums;
+        self.accents = info.accents;
         self.device_tracks = tracks;
         self.data_gen += 1;
         self.edits = info.overrides.clone();
@@ -637,7 +641,11 @@ impl App {
         let Some(src) = self.source() else { return };
         let items = self.items.clone();
         let opts = WriteOptions {
-            build: BuildOptions { ignore_leading_the: self.ignore_the, artist_albums: self.artist_albums },
+            build: BuildOptions {
+                ignore_leading_the: self.ignore_the,
+                artist_albums: self.artist_albums,
+                accents: self.accents,
+            },
             rename_files: self.rename_files,
             backup_dir: self.backup.then(default_backup_dir),
             drive: Some(self.drive()),
@@ -1234,6 +1242,14 @@ impl App {
                     ));
                     ui.end_row();
                     ui.label("");
+                    let why = self.info.as_ref().map(|i| i.accents_reason.clone()).unwrap_or_default();
+                    ui.checkbox(&mut self.accents, "Accented letters (å ä ö æ ø é …)").on_hover_text(format!(
+                        "For the bobris firmware 11 and newer, whose fonts have them. Off: titles and lyrics \
+                         in plain ASCII (å → a), for other firmware. Suggested: {} ({why}).",
+                        if self.info.as_ref().is_some_and(|i| i.accents) { "on" } else { "off" }
+                    ));
+                    ui.end_row();
+                    ui.label("");
                     ui.checkbox(&mut self.ignore_the, "Sort \"The X\" under X");
                     ui.end_row();
                     ui.label("");
@@ -1617,7 +1633,11 @@ impl App {
     fn start_add(&mut self, ctx: &egui::Context, plan: Vec<PlannedAdd>) {
         let Some(src) = self.source() else { return };
         let opts = WriteOptions {
-            build: BuildOptions { ignore_leading_the: self.ignore_the, artist_albums: self.artist_albums },
+            build: BuildOptions {
+                ignore_leading_the: self.ignore_the,
+                artist_albums: self.artist_albums,
+                accents: self.accents,
+            },
             rename_files: self.rename_files,
             backup_dir: self.backup.then(default_backup_dir),
             drive: Some(self.drive()),
@@ -2132,7 +2152,11 @@ impl App {
 
     fn write_options(&self) -> WriteOptions {
         WriteOptions {
-            build: BuildOptions { ignore_leading_the: self.ignore_the, artist_albums: self.artist_albums },
+            build: BuildOptions {
+                ignore_leading_the: self.ignore_the,
+                artist_albums: self.artist_albums,
+                accents: self.accents,
+            },
             rename_files: self.rename_files,
             backup_dir: self.backup.then(default_backup_dir),
             drive: Some(self.drive()),
@@ -2219,6 +2243,7 @@ impl App {
             .map(|e| (e.host.clone(), e.dest.clone()))
             .collect();
         let lrclib = self.lrclib;
+        let accents = self.accents;
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -2226,7 +2251,7 @@ impl App {
         std::thread::spawn(move || {
             let res = (|| {
                 let (fs, _) = src.open(true)?;
-                run_extras(fs.as_ref(), &pairs, maps, lyrics, lrclib, &cancel2, &tx, &ctx);
+                run_extras(fs.as_ref(), &pairs, maps, lyrics, lrclib, accents, &cancel2, &tx, &ctx);
                 fs.finish()?;
                 Ok::<_, neuros_core::Error>(())
             })()
@@ -2268,7 +2293,7 @@ impl App {
                     },
                 )?;
                 let pairs = neuros_core::songmap::sync_pairs(&plan, &rep);
-                run_extras(fs.as_ref(), &pairs, songmaps, lyrics, lrclib, &cancel2, &tx, &ctx);
+                run_extras(fs.as_ref(), &pairs, songmaps, lyrics, lrclib, opts.build.accents, &cancel2, &tx, &ctx);
                 fs.finish()?;
                 Ok::<_, neuros_core::Error>(rep)
             })()
@@ -2576,6 +2601,7 @@ fn run_extras(
     songmaps: bool,
     lyrics: bool,
     lrclib: bool,
+    accents: bool,
     cancel: &AtomicBool,
     tx: &std::sync::mpsc::Sender<Msg>,
     ctx: &egui::Context,
@@ -2597,7 +2623,7 @@ fn run_extras(
     }
     if lyrics {
         let _ = tx.send(Msg::Phase("Lyrics"));
-        let note = match neuros_core::lyrics::update(fs, pairs, lrclib, cancel, |d, t| {
+        let note = match neuros_core::lyrics::update(fs, pairs, lrclib, accents, cancel, |d, t| {
             let _ = tx.send(Msg::Progress(d, t));
             ctx.request_repaint();
         }) {
@@ -2774,12 +2800,13 @@ impl App {
 
     fn start_save_lyrics(&mut self, items: Vec<(String, String)>) {
         let Some(src) = self.source() else { return };
+        let accents = self.accents;
         let (tx, rx) = channel();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             let res = (|| {
                 let (fs, _) = src.open(true)?;
-                neuros_core::lyrics::set_lyrics(fs.as_ref(), &items)?;
+                neuros_core::lyrics::set_lyrics(fs.as_ref(), &items, accents)?;
                 fs.finish()?;
                 Ok::<_, neuros_core::Error>(items.into_iter().map(|(d, _)| d).collect())
             })()

@@ -117,7 +117,7 @@ fn host_fingerprint(p: &Path, size: u64) -> Option<u64> {
 
 /// Matching key for tags: lower-cased, ASCII-safe artist / album / title.
 fn tag_key(title: &str, artist: Option<&str>, album: Option<&str>) -> Option<(String, String, String)> {
-    let norm = |s: &str| crate::scan::sanitize_text(s).to_lowercase();
+    let norm = |s: &str| crate::charset::ascii_text(s).to_lowercase();
     let t = norm(title);
     let a = norm(artist.unwrap_or(""));
     (!t.is_empty() && !a.is_empty()).then(|| (a, norm(album.unwrap_or("")), t))
@@ -247,8 +247,8 @@ pub fn plan_sync(
             let e = &entries[i];
             known_by_rel.get(k).is_some_and(|t| {
                 t.duration_secs.abs_diff(e.tags.duration_secs) <= 2
-                    && crate::scan::sanitize_text(&t.title)
-                        .eq_ignore_ascii_case(&crate::scan::sanitize_text(&e.tags.title))
+                    && crate::charset::ascii_text(&t.title)
+                        .eq_ignore_ascii_case(&crate::charset::ascii_text(&e.tags.title))
             })
         };
         let hit = if unique && same_record(&cands[0]) {

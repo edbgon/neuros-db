@@ -22,7 +22,6 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::device::{DeviceInfo, WriteOptions, WriteReport, commit, remove_empty_parents};
-use crate::scan::sanitize_text;
 use crate::vfs::{self, Vfs};
 use crate::{Error, Result, Track};
 
@@ -113,7 +112,7 @@ const VERSION_WORDS: &[&str] = &[
 /// Comparison form: lower-case letters and digits only; bracketed parts are
 /// dropped unless they name a version ("(live)", "[demo]").
 pub fn norm(s: &str) -> String {
-    let s = sanitize_text(s).to_lowercase();
+    let s = crate::charset::ascii_text(s).to_lowercase();
     let mut out = String::new();
     let mut inner = String::new();
     let mut depth = 0i32;

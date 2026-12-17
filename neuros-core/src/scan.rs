@@ -46,27 +46,16 @@ impl ScanItem {
     }
 }
 
-/// Transliterate to printable ASCII; the Neuros can't display anything else.
+/// Text as the bobris fonts can show it (Latin-1 letters kept, the rest
+/// transliterated); folded to ASCII when written for other firmware.
 pub fn sanitize_text(s: &str) -> String {
-    let t = deunicode::deunicode(s);
-    let cleaned: String = t
-        .chars()
-        .map(|c| {
-            if (' '..='~').contains(&c) {
-                c
-            } else if c.is_whitespace() {
-                ' '
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+    crate::charset::player_text(s)
 }
 
 /// ASCII-safe FAT file name component.
 pub fn sanitize_filename(s: &str) -> String {
-    let t: String = sanitize_text(s).chars().map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c }).collect();
+    let t: String =
+        crate::charset::ascii_text(s).chars().map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c }).collect();
     let t = t.trim_end_matches(['.', ' ']).to_string();
     if t.is_empty() { "_".into() } else { t }
 }
@@ -420,7 +409,8 @@ mod tests {
 
     #[test]
     fn sanitizing() {
-        assert_eq!(sanitize_text("Café  –  Señor"), "Cafe - Senor");
+        assert_eq!(sanitize_text("Café  –  Señor"), "Café - Señor");
+        assert_eq!(sanitize_filename("Blåbær/Øl"), "Blabaer_Ol");
         assert_eq!(sanitize_filename("AC/DC: Live?"), "AC_DC_ Live_");
         assert_eq!(device_path(Drive::C, "MUSIC/a b/c.mp3"), "C:/MUSIC/a b/c.mp3");
         assert_eq!(normalize_rel("/MUSIC\\x/./"), "MUSIC/x");

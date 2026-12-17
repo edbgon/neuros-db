@@ -25,6 +25,15 @@ enum Swap {
     Off,
 }
 
+/// A setting with a suggestion from the device.
+#[derive(Clone, Copy, ValueEnum)]
+enum Toggle {
+    /// As suggested for this device (see `info`).
+    Auto,
+    On,
+    Off,
+}
+
 #[derive(Args, Clone)]
 struct Target {
     /// Mounted device folder, or a raw disk / image (e.g. /dev/sdc) for a
@@ -33,6 +42,10 @@ struct Target {
     /// Byte order for raw disks.
     #[arg(long, value_enum, default_value_t = Swap::Auto)]
     swap: Swap,
+    /// Accented letters (åäöæøé...) in titles and lyrics, for the bobris
+    /// firmware's fonts: auto = on for bobris11 or later; off = ASCII.
+    #[arg(long, value_enum, default_value_t = Toggle::Auto, value_name = "auto|on|off")]
+    accents: Toggle,
 }
 
 impl Target {
@@ -79,8 +92,8 @@ enum Cmd {
         force: bool,
         /// Artist/Album menu (firmware >= 2.14): auto = on if the firmware
         /// supports it or the current database already has it.
-        #[arg(long, value_enum, default_value_t = Swap::Auto, value_name = "auto|on|off")]
-        artist_albums: Swap,
+        #[arg(long, value_enum, default_value_t = Toggle::Auto, value_name = "auto|on|off")]
+        artist_albums: Toggle,
         /// Open read-only, build and verify the database in memory, write nothing.
         #[arg(long)]
         dry_run: bool,
@@ -104,8 +117,8 @@ enum Cmd {
         #[arg(long)]
         keep_folders: bool,
         /// Artist/Album menu: auto|on|off.
-        #[arg(long, value_enum, default_value_t = Swap::Auto, value_name = "auto|on|off")]
-        artist_albums: Swap,
+        #[arg(long, value_enum, default_value_t = Toggle::Auto, value_name = "auto|on|off")]
+        artist_albums: Toggle,
         /// Don't back up the current WOID_DB first.
         #[arg(long)]
         no_backup: bool,
@@ -298,9 +311,9 @@ fn do_scan(vfs: &dyn Vfs, info: &mut DeviceInfo, a: &ScanArgs, src: &Source) -> 
     Ok(items)
 }
 
-fn lyrics(vfs: &dyn Vfs, pairs: &[(PathBuf, String)], online: bool, cancel: &AtomicBool) -> Result<()> {
+fn lyrics(vfs: &dyn Vfs, pairs: &[(PathBuf, String)], online: bool, accents: bool, cancel: &AtomicBool) -> Result<()> {
     let start = std::time::Instant::now();
-    let r = neuros_core::lyrics::update(vfs, pairs, online, cancel, |d, t| {
+    let r = neuros_core::lyrics::update(vfs, pairs, online, accents, cancel, |d, t| {
         if d % 25 == 0 || d == t {
             let left = if online && d > 0 && d < t {
                 let s = start.elapsed().as_secs_f64() / d as f64 * (t - d) as f64;
@@ -352,6 +365,7 @@ fn print_info(info: &DeviceInfo) {
     }
     println!("drive:     {} ({})", info.drive.prefix(), info.drive_reason);
     println!("art/alb:   {} ({})", if info.artist_albums { "on" } else { "off" }, info.artist_albums_reason);
+    println!("accents:   {} ({})", if info.accents { "on" } else { "off" }, info.accents_reason);
     match (&info.existing, &info.existing_error) {
         (Some(db), _) => println!("database:  {} tracks", db.tracks().len()),
         (None, Some(e)) => println!("database:  unreadable: {e}"),
@@ -366,7 +380,12 @@ fn fmt_time(s: u32) -> String {
 fn open(t: &Target, writable: bool) -> Result<(Source, Box<dyn Vfs>, DeviceInfo)> {
     let src = t.source();
     let (vfs, probe) = src.open(writable)?;
-    let info = neuros_core::inspect(vfs.as_ref(), probe);
+    let mut info = neuros_core::inspect(vfs.as_ref(), probe);
+    match t.accents {
+        Toggle::Auto => {}
+        Toggle::On => (info.accents, info.accents_reason) = (true, "--accents on".into()),
+        Toggle::Off => (info.accents, info.accents_reason) = (false, "--accents off".into()),
+    }
     Ok((src, vfs, info))
 }
 
@@ -417,10 +436,11 @@ fn main() -> Result<()> {
                 build: BuildOptions {
                     ignore_leading_the: !keep_the,
                     artist_albums: match artist_albums {
-                        Swap::Auto => info.artist_albums,
-                        Swap::On => true,
-                        Swap::Off => false,
+                        Toggle::Auto => info.artist_albums,
+                        Toggle::On => true,
+                        Toggle::Off => false,
                     },
+                    accents: info.accents,
                 },
                 rename_files: rename,
                 backup_dir: (!no_backup).then(|| backup_dir.unwrap_or_else(default_backup_dir)),
@@ -490,10 +510,11 @@ fn main() -> Result<()> {
                 build: BuildOptions {
                     ignore_leading_the: true,
                     artist_albums: match artist_albums {
-                        Swap::Auto => info.artist_albums,
-                        Swap::On => true,
-                        Swap::Off => false,
+                        Toggle::Auto => info.artist_albums,
+                        Toggle::On => true,
+                        Toggle::Off => false,
                     },
+                    accents: info.accents,
                 },
                 rename_files: true,
                 backup_dir: (!no_backup).then(default_backup_dir),
@@ -581,7 +602,11 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             let opts = WriteOptions {
-                build: BuildOptions { ignore_leading_the: true, artist_albums: info.artist_albums },
+                build: BuildOptions {
+                    ignore_leading_the: true,
+                    artist_albums: info.artist_albums,
+                    accents: info.accents,
+                },
                 rename_files: true,
                 backup_dir: (!no_backup).then(default_backup_dir),
                 drive: None,
@@ -599,7 +624,7 @@ fn main() -> Result<()> {
                 songmaps(vfs.as_ref(), &pairs, &cancel)?;
             }
             if !no_lyrics {
-                lyrics(vfs.as_ref(), &pairs, lrclib, &cancel)?;
+                lyrics(vfs.as_ref(), &pairs, lrclib, info.accents, &cancel)?;
             }
             vfs.finish().context("flushing to disk")?;
             println!("copied {}, removed {}; database has {} tracks", r.added.len(), r.deleted.len(), r.tracks_written);
@@ -651,14 +676,18 @@ fn main() -> Result<()> {
                 .filter(|e| e.action == neuros_core::sync::SyncAction::Unchanged)
                 .map(|e| (e.host.clone(), e.dest.clone()))
                 .collect();
-            lyrics(vfs.as_ref(), &pairs, lrclib, &cancel)?;
+            lyrics(vfs.as_ref(), &pairs, lrclib, info.accents, &cancel)?;
             vfs.finish().context("flushing to disk")?;
         }
         Cmd::FixText { target, dry_run, no_backup } => {
             let (_, vfs, info) = open(&target, !dry_run)?;
             print_info(&info);
             let opts = WriteOptions {
-                build: BuildOptions { ignore_leading_the: true, artist_albums: info.artist_albums },
+                build: BuildOptions {
+                    ignore_leading_the: true,
+                    artist_albums: info.artist_albums,
+                    accents: info.accents,
+                },
                 rename_files: true,
                 backup_dir: (!no_backup).then(default_backup_dir),
                 drive: None,
@@ -741,7 +770,11 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             let opts = WriteOptions {
-                build: BuildOptions { ignore_leading_the: true, artist_albums: info.artist_albums },
+                build: BuildOptions {
+                    ignore_leading_the: true,
+                    artist_albums: info.artist_albums,
+                    accents: info.accents,
+                },
                 rename_files: true,
                 backup_dir: (!no_backup).then(default_backup_dir),
                 drive: None,
@@ -784,7 +817,11 @@ fn main() -> Result<()> {
             let paths: Vec<String> =
                 tracks.iter().map(|t| t.device_path.get(3..).unwrap_or(&t.device_path).to_string()).collect();
             let opts = WriteOptions {
-                build: BuildOptions { ignore_leading_the: true, artist_albums: info.artist_albums },
+                build: BuildOptions {
+                    ignore_leading_the: true,
+                    artist_albums: info.artist_albums,
+                    accents: info.accents,
+                },
                 rename_files: true,
                 backup_dir: (!no_backup).then(default_backup_dir),
                 drive: None,
@@ -847,7 +884,11 @@ fn main() -> Result<()> {
                 }
             }
             let opts = WriteOptions {
-                build: BuildOptions { ignore_leading_the: true, artist_albums: info.artist_albums },
+                build: BuildOptions {
+                    ignore_leading_the: true,
+                    artist_albums: info.artist_albums,
+                    accents: info.accents,
+                },
                 rename_files: true,
                 backup_dir: Some(default_backup_dir()),
                 drive: None,

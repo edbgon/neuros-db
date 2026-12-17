@@ -12,8 +12,8 @@
 //!
 //! They are written to `lyrics.dat` in the root of the Neuros, found by the
 //! same file key as the song maps (see [`crate::songmap::key`]), so they
-//! survive database rebuilds and renames.  Text is ASCII (the player's
-//! fonts have nothing else).
+//! survive database rebuilds and renames.  Text is Latin-1 for firmware
+//! with the accented fonts, else ASCII (see [`crate::charset`]).
 //!
 //! `lyrics.dat` (all numbers big-endian):
 //!
@@ -138,31 +138,28 @@ fn strip_word_stamps(s: &str) -> String {
     out
 }
 
-/// ASCII for the player's fonts, single spaces, at most [`MAX_LINE`].
+/// Text for the player's fonts ([`crate::charset::player_text`]), at most
+/// [`MAX_LINE`] characters.
 pub fn player_text(s: &str) -> String {
-    let a = deunicode::deunicode(s);
-    let mut out = String::with_capacity(a.len());
-    for w in a.split_whitespace() {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(w);
-    }
-    out.retain(|c| (' '..='~').contains(&c));
-    if out.len() > MAX_LINE {
-        out.truncate(MAX_LINE);
-    }
-    out
+    crate::charset::player_text(s).chars().take(MAX_LINE).collect()
+}
+
+/// A line's bytes in `lyrics.dat`: Latin-1, or ASCII without `accents`
+/// (which can make it longer: æ -> ae), at most [`MAX_LINE`].
+fn line_bytes(s: &str, accents: bool) -> Vec<u8> {
+    let mut b = crate::charset::encode(&crate::charset::fold(s, accents));
+    b.truncate(MAX_LINE);
+    b
 }
 
 /// The bytes of one song's block.
-fn encode_block(l: &Lyrics) -> Vec<u8> {
+fn encode_block(l: &Lyrics, accents: bool) -> Vec<u8> {
     let lines = &l.lines[..l.lines.len().min(MAX_LINES)];
     let mut text = Vec::new();
     let mut starts = Vec::with_capacity(lines.len() + 1);
     for (_, s) in lines {
         starts.push(text.len() as u16);
-        text.extend_from_slice(s.as_bytes());
+        text.extend_from_slice(&line_bytes(s, accents));
     }
     starts.push(text.len() as u16);
     let mut b = Vec::new();
@@ -192,19 +189,20 @@ fn decode_block(d: &[u8]) -> Option<Lyrics> {
         let t = w(2 + i)? as u32 * 100;
         let a = w(2 + n + i)? as usize;
         let b = w(2 + n + i + 1)? as usize;
-        lines.push((t, String::from_utf8_lossy(text.get(a..b)?).into_owned()));
+        lines.push((t, crate::charset::decode(text.get(a..b)?)));
     }
     Some(Lyrics { lines })
 }
 
 /// The bytes of `lyrics.dat` for these songs (no path index).
-pub fn encode_table(songs: &HashMap<Key, Lyrics>) -> Vec<u8> {
-    encode_with_paths(songs, &HashMap::new())
+pub fn encode_table(songs: &HashMap<Key, Lyrics>, accents: bool) -> Vec<u8> {
+    encode_with_paths(songs, &HashMap::new(), accents)
 }
 
 /// The bytes of `lyrics.dat` with the path index of the songs in `paths`
 /// (Neuros-relative paths; entries for songs not in `songs` are left out).
-pub fn encode_with_paths(songs: &HashMap<Key, Lyrics>, paths: &HashMap<Key, String>) -> Vec<u8> {
+/// `accents`: Latin-1 text for the bobris fonts, else ASCII.
+pub fn encode_with_paths(songs: &HashMap<Key, Lyrics>, paths: &HashMap<Key, String>, accents: bool) -> Vec<u8> {
     let mut log2 = 4u16;
     while (1usize << log2) < songs.len() * 2 {
         log2 += 1;
@@ -216,7 +214,7 @@ pub fn encode_with_paths(songs: &HashMap<Key, Lyrics>, paths: &HashMap<Key, Stri
     let mut blocks = Vec::new();
     let data_at = (HEADER + slots * SLOT) / 2;
     for k in keys {
-        let block = encode_block(&songs[k]);
+        let block = encode_block(&songs[k], accents);
         let mut s = k.0 as usize & (slots - 1);
         while table[s][1] != 0 {
             s = (s + 1) & (slots - 1);
@@ -328,9 +326,9 @@ pub fn read_all(vfs: &dyn Vfs) -> Result<(HashMap<Key, Lyrics>, HashMap<Key, Str
     Ok((parse_table(&d), parse_paths(&d)))
 }
 
-fn write_all(vfs: &dyn Vfs, songs: &HashMap<Key, Lyrics>, paths: &HashMap<Key, String>) -> Result<()> {
+fn write_all(vfs: &dyn Vfs, songs: &HashMap<Key, Lyrics>, paths: &HashMap<Key, String>, accents: bool) -> Result<()> {
     let rel = vfs::find_file_ci(vfs, "", FILE_NAME).unwrap_or_else(|| FILE_NAME.to_string());
-    vfs.write_file(&rel, &encode_with_paths(songs, paths))
+    vfs.write_file(&rel, &encode_with_paths(songs, paths, accents))
         .map_err(|e| Error::Other(format!("writing {FILE_NAME}: {e}")))
 }
 
@@ -693,7 +691,8 @@ fn cache_put(k: Key, a: &Online) {
 /// Puts these lyrics on the Neuros for these songs ((path on the Neuros,
 /// e.g. `C:/MUSIC/a.mp3`, LRC text)): into `lyrics.dat` and into this
 /// computer's cache, so later syncs keep them.  Returns how many were set.
-pub fn set_lyrics(vfs: &dyn Vfs, items: &[(String, String)]) -> Result<usize> {
+/// `accents`: Latin-1 text for the bobris fonts, else ASCII.
+pub fn set_lyrics(vfs: &dyn Vfs, items: &[(String, String)], accents: bool) -> Result<usize> {
     use std::io::{Seek, SeekFrom};
     let (mut table, mut paths) = read_all(vfs)?;
     let mut n = 0;
@@ -709,7 +708,7 @@ pub fn set_lyrics(vfs: &dyn Vfs, items: &[(String, String)]) -> Result<usize> {
         paths.insert(k, rel);
         n += 1;
     }
-    write_all(vfs, &table, &paths)?;
+    write_all(vfs, &table, &paths, accents)?;
     Ok(n)
 }
 
@@ -734,13 +733,15 @@ pub struct Report {
 
 /// Finds lyrics for these (PC file, Neuros path) pairs and writes
 /// `lyrics.dat`, keeping songs already in it that the pairs don't cover.
-/// `online`: also ask LRCLIB for songs with no local lyrics.
+/// `online`: also ask LRCLIB for songs with no local lyrics.  `accents`:
+/// Latin-1 text for the bobris fonts, else ASCII.
 /// `progress(done, total)` over the pairs.  When cancelled while asking
 /// LRCLIB, what was found so far is still written.
 pub fn update(
     vfs: &dyn Vfs,
     pairs: &[(PathBuf, String)],
     online: bool,
+    accents: bool,
     cancel: &AtomicBool,
     mut progress: impl FnMut(usize, usize),
 ) -> Result<Report> {
@@ -827,7 +828,7 @@ pub fn update(
         }
     }
     progress(pairs.len(), pairs.len());
-    write_all(vfs, &table, &paths)?;
+    write_all(vfs, &table, &paths, accents)?;
     match stopped {
         Some(e) => Err(e),
         None => Ok(rep),
@@ -863,7 +864,7 @@ mod tests {
             let lines = (0..(i % 7)).map(|j| (j * 1500 + i * 100, format!("line {j} of {i}"))).collect();
             songs.insert((i << 8, 500 + i), Lyrics { lines });
         }
-        let d = encode_table(&songs);
+        let d = encode_table(&songs, true);
         assert_eq!(parse_table(&d), songs);
     }
 
@@ -880,14 +881,14 @@ mod tests {
         let vfs = crate::vfs::StdVfs::new(dev.path());
         let never = AtomicBool::new(false);
         let pairs = vec![(a.clone(), "C:/MUSIC/a.mp3".to_string()), (b.clone(), "C:/MUSIC/b.ogg".to_string())];
-        let r = update(&vfs, &pairs, false, &never, |_, _| {}).unwrap();
+        let r = update(&vfs, &pairs, false, true, &never, |_, _| {}).unwrap();
         assert_eq!((r.with_lyrics, r.from_files, r.missing, r.asked), (1, 1, 1, 0));
         let t = read_table(&vfs).unwrap();
         let ka = crate::songmap::key(&mut std::fs::File::open(&a).unwrap(), 3000).unwrap();
         assert_eq!(t[&ka].lines, vec![(1000, "Hello".into()), (3500, "World".into())]);
         // the .lrc removed: the song's lyrics go on the next run
         std::fs::remove_file(pc.path().join("a.LRC")).unwrap();
-        update(&vfs, &pairs, false, &never, |_, _| {}).unwrap();
+        update(&vfs, &pairs, false, true, &never, |_, _| {}).unwrap();
         assert!(read_table(&vfs).unwrap().is_empty());
     }
 
@@ -900,11 +901,11 @@ mod tests {
             paths.insert((i, 10 + i), format!("MUSIC/Some Artist/song {i}.mp3"));
         }
         paths.insert((99, 99), "MUSIC/gone.mp3".into()); // no lyrics: left out
-        let d = encode_with_paths(&songs, &paths);
+        let d = encode_with_paths(&songs, &paths, true);
         assert_eq!(parse_table(&d), songs);
         paths.remove(&(99, 99));
         assert_eq!(parse_paths(&d), paths);
-        assert!(parse_paths(&encode_table(&songs)).is_empty());
+        assert!(parse_paths(&encode_table(&songs, true)).is_empty());
         assert_eq!(norm_path("C:/MUSIC/Some Artist/Song 1.MP3"), "music/some artist/song 1.mp3");
     }
 
@@ -917,6 +918,7 @@ mod tests {
         let n = set_lyrics(
             &vfs,
             &[("C:/music/X.mp3".into(), "[00:01.00]Hi\n".into()), ("C:/MUSIC/x.mp3".into(), "no stamps".into())],
+            true,
         )
         .unwrap();
         assert_eq!(n, 1);
@@ -960,9 +962,26 @@ mod tests {
     #[test]
     fn block_layout() {
         let l = Lyrics { lines: vec![(1230, "ab".into()), (4560, "cde".into())] };
-        let b = encode_block(&l);
+        let b = encode_block(&l, true);
         // n, bytes, times (tenths), starts, text padded
         assert_eq!(b, vec![0, 2, 0, 5, 0, 12, 0, 45, 0, 0, 0, 2, 0, 5, b'a', b'b', b'c', b'd', b'e', 0]);
+    }
+
+    #[test]
+    fn accented_lines() {
+        let l = parse_lrc("[00:01.00]Blå  bær – søt\n[00:02.00]a\u{30A}l").unwrap();
+        assert_eq!(l.lines, vec![(1000, "Blå bær - søt".into()), (2000, "ål".into())]);
+        let one = |accents| {
+            let mut m = HashMap::new();
+            m.insert((1, 2), l.clone());
+            parse_table(&encode_table(&m, accents))[&(1, 2)].lines.clone()
+        };
+        assert_eq!(one(true), l.lines);
+        assert_eq!(one(false), vec![(1000, "Bla baer - sot".into()), (2000, "al".into())]);
+        // one byte per letter on the player
+        assert_eq!(encode_block(&Lyrics { lines: vec![(0, "æ".into())] }, true)[10..11], [0xE6]);
+        // folding can lengthen a line (æ -> ae): still at most MAX_LINE bytes
+        assert_eq!(line_bytes(&"æ".repeat(MAX_LINE), false).len(), MAX_LINE);
     }
 }
 
