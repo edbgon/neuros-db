@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.1.0-beta.6] - 2026-12-17
+
+- Accented letters for the bobris firmware (2.29-bobris11 and later):
+  titles, artists, albums and lyrics keep the Latin-1 letters (ÆØÅ, ÄÖÜ,
+  é, ñ, ç, ß, ...) instead of being turned into ASCII. Lists sort the way
+  the player does: accents ignored, Æ Ø Å after Z. On by itself for that
+  firmware; *Accented letters* in the GUI options or `--accents
+  auto|on|off` overrides it. Other letters are still transliterated, and
+  file names on the Neuros stay ASCII. Sync again after updating the
+  firmware.
+- List order now follows the player's sort table for punctuation too.
+- `--artist-albums` help showed the byte-order texts; fixed.
 ## [0.1.0-beta.5] - 2026-12-16
 
 - Synced lyrics for the bobris firmware's Lyrics screen: a sync gathers

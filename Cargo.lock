@@ -2211,7 +2211,7 @@ dependencies = [
 
 [[package]]
 name = "neuros-cli"
-version = "0.1.0-beta.5"
+version = "0.1.0-beta.6"
 dependencies = [
  "anyhow",
  "clap",
@@ -2220,7 +2220,7 @@ dependencies = [
 
 [[package]]
 name = "neuros-core"
-version = "0.1.0-beta.5"
+version = "0.1.0-beta.6"
 dependencies = [
  "deunicode",
  "fatfs",
@@ -2236,7 +2236,7 @@ dependencies = [
 
 [[package]]
 name = "neuros-gui"
-version = "0.1.0-beta.5"
+version = "0.1.0-beta.6"
 dependencies = [
  "eframe",
  "egui_extras",
