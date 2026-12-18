@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+- LRCLIB lookups that fail (server errors, timeouts) are remembered and the
+  song is asked again only after a week, not on every sync; a query LRCLIB
+  rejects counts as "not found" (asked again after 30 days). A run that
+  stops because LRCLIB or the network is down marks nothing. The same for
+  cover lookups.
+
+- Album covers for the bobris firmware's Cover screen (Now Playing > Right >
+  Cover): a sync takes each song's cover from the picture in its tags, else
+  an image in its folder (cover.jpg, folder.jpg, ...), and with *look up
+  missing ones on the Cover Art Archive* (CLI `--cover-lookup`) from
+  MusicBrainz / the Cover Art Archive (one album a second, each asked once,
+  answers cached). Turned into 112 x 112 black and white and written to
+  `artwork.dat`; an album's songs share one picture (about 1.5 KB). CLI:
+  `neuros-db covers`, `sync --no-covers`. GUI: a switch in the Sync dialog,
+  a *Covers only* button, and the edit panel shows the selected track's
+  cover as the player draws it.
+
 ## [0.1.0-beta.6] - 2026-12-17
 
 - Accented letters for the bobris firmware (2.29-bobris11 and later):

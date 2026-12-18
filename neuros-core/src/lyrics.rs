@@ -554,7 +554,9 @@ impl LrcLib {
                     let body = r.body_mut().read_to_string().map_err(|e| Error::Other(format!("LRCLIB: {e}")))?;
                     return Ok(Some(body));
                 }
-                404 => return Ok(None),
+                // not there, or LRCLIB can't answer this query (a 4xx
+                // other than "busy"): the same as not found
+                c @ 400..=499 if c != 429 => return Ok(None),
                 429 | 503 => {
                     let secs = r
                         .headers()
@@ -665,18 +667,41 @@ fn cache_name(k: Key, ext: &str) -> PathBuf {
     cache_dir().join(format!("{:08x}-{:08x}.{ext}", k.0, k.1))
 }
 
-/// Some(Some(lrc)) found, Some(None) recently not found, None never asked.
+/// Days before a song whose lookup failed (server error, timeout) is
+/// asked again; a run that stops because LRCLIB or the network is down
+/// doesn't count these.
+pub const FAIL_RETRY_DAYS: u64 = 7;
+
+/// Whether this cache file exists and is younger than `days`.
+fn fresh(p: &Path, days: u64) -> bool {
+    std::fs::metadata(p)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .is_some_and(|t| t.elapsed().unwrap_or_default() < Duration::from_secs(days * 86_400))
+}
+
+/// Some(Some(lrc)) found, Some(None) recently not found or failed, None
+/// never asked (or long enough ago to ask again).
 fn cache_get(k: Key) -> Option<Option<String>> {
     if let Some(s) = read_text(&cache_name(k, "lrc")) {
         return Some(Some(s));
     }
-    let m = std::fs::metadata(cache_name(k, "none")).ok()?;
-    let age = m.modified().ok()?.elapsed().unwrap_or_default();
-    (age < Duration::from_secs(RETRY_DAYS * 86_400)).then_some(None)
+    (fresh(&cache_name(k, "none"), RETRY_DAYS) || fresh(&cache_name(k, "fail"), FAIL_RETRY_DAYS)).then_some(None)
+}
+
+/// Marks a song whose lookup failed (or, `false`, takes the mark away).
+fn cache_fail(k: Key, failed: bool) {
+    if failed {
+        let _ = std::fs::create_dir_all(cache_dir());
+        let _ = std::fs::write(cache_name(k, "fail"), b"");
+    } else {
+        let _ = std::fs::remove_file(cache_name(k, "fail"));
+    }
 }
 
 fn cache_put(k: Key, a: &Online) {
     let _ = std::fs::create_dir_all(cache_dir());
+    let _ = std::fs::remove_file(cache_name(k, "fail"));
     match a {
         Online::Synced(s) => {
             let _ = std::fs::write(cache_name(k, "lrc"), s);
@@ -726,8 +751,8 @@ pub struct Report {
     pub asked: usize,
     /// Of the pairs, songs with no synced lyrics anywhere.
     pub missing: usize,
-    /// Songs LRCLIB couldn't be asked about (network trouble, even after
-    /// retrying); not cached, so the next run asks again.
+    /// Songs LRCLIB couldn't be asked about (server errors or network
+    /// trouble, even after retrying); asked again after [`FAIL_RETRY_DAYS`].
     pub failed: usize,
 }
 
@@ -749,7 +774,9 @@ pub fn update(
     let mut rep = Report::default();
     let mut lib = online.then(LrcLib::new);
     let mut stopped = None;
-    let mut failed_in_row = 0;
+    // songs failed in a row (marked; unmarked again if the run stops
+    // because LRCLIB or the network is down)
+    let mut streak: Vec<Key> = Vec::new();
     for (i, (host, dev)) in pairs.iter().enumerate() {
         progress(i, pairs.len());
         if cancel.load(Ordering::Relaxed) {
@@ -798,11 +825,21 @@ pub fn update(
                             }
                         }
                         Err(e) => {
-                            // stopped by the user, or LRCLIB/the network is
-                            // down (several songs in a row failed): stop;
-                            // else skip this song (asked again next run)
-                            failed_in_row += 1;
-                            if cancel.load(Ordering::Relaxed) || failed_in_row >= MAX_FAILED_IN_ROW {
+                            // stopped by the user: stop
+                            if cancel.load(Ordering::Relaxed) {
+                                stopped = Some(e);
+                                break;
+                            }
+                            // LRCLIB/the network is down (several songs in a
+                            // row failed): stop, nothing marked; else skip
+                            // this song for FAIL_RETRY_DAYS
+                            streak.push(k);
+                            cache_fail(k, true);
+                            if streak.len() >= MAX_FAILED_IN_ROW {
+                                for &f in &streak {
+                                    cache_fail(f, false);
+                                }
+                                rep.failed -= streak.len() - 1;
                                 stopped = Some(e);
                                 break;
                             }
@@ -810,7 +847,7 @@ pub fn update(
                             continue;
                         }
                     }
-                    failed_in_row = 0;
+                    streak.clear();
                 }
             }
         }
@@ -993,6 +1030,11 @@ mod retry_tests {
     /// A local server: the first `drops` connections are closed at once
     /// (like "Peer disconnected"), the rest answer 404.
     fn server(drops: usize) -> (String, std::thread::JoinHandle<()>) {
+        server_with(drops, "404 Not Found")
+    }
+
+    /// The same, answering with this status.
+    fn server_with(drops: usize, status: &'static str) -> (String, std::thread::JoinHandle<()>) {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", l.local_addr().unwrap());
         let h = std::thread::spawn(move || {
@@ -1004,7 +1046,9 @@ mod retry_tests {
                 }
                 let mut b = [0u8; 4096];
                 let _ = c.read(&mut b);
-                let _ = c.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let _ = c.write_all(
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes(),
+                );
                 if n > 20 {
                     break;
                 }
@@ -1027,6 +1071,35 @@ mod retry_tests {
         let s = SongInfo { artist: "A".into(), title: "B".into(), album: String::new(), secs: 100, tag_lrc: None };
         let never = AtomicBool::new(false);
         assert_eq!(lib(url).lookup(&s, &never).unwrap(), Online::None);
+    }
+
+    #[test]
+    fn a_query_lrclib_rejects_is_not_found() {
+        // remembered like "not found" (30 days), not asked again every sync
+        let (url, _h) = server_with(0, "400 Bad Request");
+        let s = SongInfo { artist: "A".into(), title: "B".into(), album: "C".into(), secs: 100, tag_lrc: None };
+        let never = AtomicBool::new(false);
+        assert_eq!(lib(url).lookup(&s, &never).unwrap(), Online::None);
+    }
+
+    #[test]
+    fn a_server_error_fails() {
+        let (url, _h) = server_with(0, "500 Internal Server Error");
+        let s = SongInfo { artist: "A".into(), title: "B".into(), album: String::new(), secs: 100, tag_lrc: None };
+        let never = AtomicBool::new(false);
+        assert!(lib(url).lookup(&s, &never).is_err());
+    }
+
+    #[test]
+    fn fail_marks_expire() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("x.fail");
+        assert!(!fresh(&p, FAIL_RETRY_DAYS));
+        std::fs::write(&p, b"").unwrap();
+        assert!(fresh(&p, FAIL_RETRY_DAYS));
+        let old = std::time::SystemTime::now() - Duration::from_secs((FAIL_RETRY_DAYS + 1) * 86_400);
+        std::fs::File::options().write(true).open(&p).unwrap().set_modified(old).unwrap();
+        assert!(!fresh(&p, FAIL_RETRY_DAYS));
     }
 
     #[test]

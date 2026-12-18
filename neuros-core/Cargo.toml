@@ -13,6 +13,7 @@ keywords.workspace = true
 deunicode = "1.6.2"
 fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
 fs4 = "1.1.0"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp"] }
 lofty = "0.25.5"
 serde_json = "1.0.157"
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "flac", "ogg", "vorbis", "wav", "pcm"] }

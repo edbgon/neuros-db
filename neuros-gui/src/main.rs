@@ -11,7 +11,7 @@ use neuros_core::device::default_backup_dir;
 use neuros_core::rawdisk::{RawDisk, list_disks};
 use neuros_core::scan::normalize_rel;
 use neuros_core::vfs;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use neuros_core::Track;
 use neuros_core::dedupe::{DupGroup, Relation};
@@ -194,6 +194,22 @@ const LRCLIB_FILE: &str = "lrclib-on";
 /// Exist when sync should skip song maps / lyrics (both are on by default).
 const NO_SONGMAPS_FILE: &str = "songmaps-off";
 const NO_LYRICS_FILE: &str = "lyrics-off";
+/// Exists when sync should skip album covers (on by default).
+const NO_COVERS_FILE: &str = "covers-off";
+/// Exists when "look up covers on the Cover Art Archive" is on.
+const COVER_LOOKUP_FILE: &str = "cover-lookup-on";
+
+/// What a sync (or "… only") does after copying, for the bobris firmware's
+/// screens.
+#[derive(Clone, Copy, Default)]
+struct Extras {
+    songmaps: bool,
+    lyrics: bool,
+    lrclib: bool,
+    covers: bool,
+    cover_lookup: bool,
+    accents: bool,
+}
 
 /// Creates (on) or removes (off) a flag file in the config folder.
 fn set_flag(name: &str, on: bool) {
@@ -231,6 +247,8 @@ struct Loaded {
     tracks: Vec<Track>,
     /// Songs with lyrics in lyrics.dat (lyrics::norm_path form).
     lyrics: HashSet<String>,
+    /// Covers in artwork.dat by song (lyrics::norm_path form).
+    covers: HashMap<String, neuros_core::artwork::Picture>,
 }
 
 struct Job {
@@ -257,6 +275,10 @@ struct App {
     confirm_delete: Option<Vec<usize>>,
     /// Songs on the Neuros with lyrics (lyrics::norm_path form).
     lyric_paths: HashSet<String>,
+    /// Covers on the Neuros by song (lyrics::norm_path form), and the one
+    /// shown in the edit panel.
+    cover_pics: HashMap<String, neuros_core::artwork::Picture>,
+    cover_tex: Option<(String, egui::TextureHandle)>,
     /// Device table: only songs without lyrics.
     no_lyrics_only: bool,
     find: Option<FindDialog>,
@@ -285,6 +307,9 @@ struct App {
     /// Sync makes song maps / gathers lyrics (bobris firmware screens).
     songmaps: bool,
     lyrics: bool,
+    /// Sync makes album covers, and looks up missing ones online.
+    covers: bool,
+    cover_lookup: bool,
 
     items: Vec<ScanItem>,
     scanned: Option<Source>,
@@ -425,6 +450,10 @@ impl App {
             lrclib: config_file(LRCLIB_FILE).exists(),
             songmaps: !config_file(NO_SONGMAPS_FILE).exists(),
             lyrics: !config_file(NO_LYRICS_FILE).exists(),
+            covers: !config_file(NO_COVERS_FILE).exists(),
+            cover_lookup: config_file(COVER_LOOKUP_FILE).exists(),
+            cover_pics: HashMap::new(),
+            cover_tex: None,
             items: Vec::new(),
             scanned: None,
             filter: String::new(),
@@ -554,7 +583,8 @@ impl App {
                         .map(|db| db.tracks().iter().map(|t| t.to_track()).collect())
                         .unwrap_or_default();
                     let lyrics = neuros_core::lyrics::paths_with_lyrics(fs.as_ref());
-                    Box::new(Loaded { info, top_dirs, music, tracks, lyrics })
+                    let covers = neuros_core::artwork::covers_by_path(fs.as_ref());
+                    Box::new(Loaded { info, top_dirs, music, tracks, lyrics, covers })
                 })
                 .map_err(|e| e.to_string());
             let _ = tx.send(Msg::Loaded(res));
@@ -564,8 +594,10 @@ impl App {
     }
 
     fn loaded(&mut self, l: Loaded) {
-        let Loaded { info, top_dirs, music, tracks, lyrics } = l;
+        let Loaded { info, top_dirs, music, tracks, lyrics, covers } = l;
         self.lyric_paths = lyrics;
+        self.cover_pics = covers;
+        self.cover_tex = None;
         if let Some(e) = &info.existing_error {
             self.say(format!("Existing database could not be read ({e}); it will be replaced."));
         }
@@ -1323,7 +1355,8 @@ impl App {
             } else {
                 ui.label(format!("{}…", job.label));
             }
-            if matches!(job.label, "Scanning" | "Lyrics" | "Finding lyrics") && ui.button("Cancel").clicked() {
+            if matches!(job.label, "Scanning" | "Lyrics" | "Covers" | "Finding lyrics") && ui.button("Cancel").clicked()
+            {
                 job.cancel.store(true, Ordering::Relaxed);
             }
         });
@@ -2054,6 +2087,24 @@ impl App {
             .collect()
     }
 
+    /// The track's cover as the player shows it (2x), if it has one.
+    fn cover_preview(&mut self, ui: &mut egui::Ui, i: usize) {
+        use neuros_core::artwork::{SIDE, unpack};
+        let key = neuros_core::lyrics::norm_path(&self.device_tracks[i].device_path);
+        let Some(pic) = self.cover_pics.get(&key) else { return };
+        if self.cover_tex.as_ref().map(|(k, _)| k != &key).unwrap_or(true) {
+            let px: Vec<u8> = unpack(pic).into_iter().map(|b| if b { 24 } else { 222 }).collect();
+            let img = egui::ColorImage::from_gray([SIDE, SIDE], &px);
+            let tex = ui.ctx().load_texture("cover", img, egui::TextureOptions::NEAREST);
+            self.cover_tex = Some((key.clone(), tex));
+        }
+        if let Some((_, tex)) = &self.cover_tex {
+            ui.add_space(4.0);
+            ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(2.0 * SIDE as f32, 2.0 * SIDE as f32)))
+                .on_hover_text("The album cover on the Neuros (Now Playing > Right > Cover), at twice its size");
+        }
+    }
+
     fn edit_panel(&mut self, ui: &mut egui::Ui) {
         let sel: Vec<usize> = self.selected.iter().copied().collect();
         if self.edit.for_sel != sel {
@@ -2074,6 +2125,7 @@ impl App {
         ui.heading(if n == 1 { "Edit track".to_string() } else { format!("Edit {n} tracks") });
         if n == 1 {
             ui.label(egui::RichText::new(&self.device_tracks[sel[0]].device_path).small());
+            self.cover_preview(ui, sel[0]);
         }
         ui.add_space(6.0);
         egui::Grid::new("editgrid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
@@ -2233,7 +2285,19 @@ impl App {
         self.job = Some(Job::new(rx, cancel, "Comparing"));
     }
 
-    fn start_extras(&mut self, ctx: &egui::Context, plan: &SyncPlan, maps: bool, lyrics: bool) {
+    /// The extras as set in the Sync dialog.
+    fn extras(&self) -> Extras {
+        Extras {
+            songmaps: self.songmaps,
+            lyrics: self.lyrics,
+            lrclib: self.lrclib,
+            covers: self.covers,
+            cover_lookup: self.cover_lookup,
+            accents: self.accents,
+        }
+    }
+
+    fn start_extras(&mut self, ctx: &egui::Context, plan: &SyncPlan, x: Extras) {
         let Some(src) = self.source() else { return };
         // the songs already on the Neuros as they are on the PC
         let pairs: Vec<(PathBuf, String)> = plan
@@ -2242,8 +2306,6 @@ impl App {
             .filter(|e| e.action == SyncAction::Unchanged)
             .map(|e| (e.host.clone(), e.dest.clone()))
             .collect();
-        let lrclib = self.lrclib;
-        let accents = self.accents;
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -2251,7 +2313,7 @@ impl App {
         std::thread::spawn(move || {
             let res = (|| {
                 let (fs, _) = src.open(true)?;
-                run_extras(fs.as_ref(), &pairs, maps, lyrics, lrclib, accents, &cancel2, &tx, &ctx);
+                run_extras(fs.as_ref(), &pairs, x, &cancel2, &tx, &ctx);
                 fs.finish()?;
                 Ok::<_, neuros_core::Error>(())
             })()
@@ -2260,7 +2322,14 @@ impl App {
             ctx.request_repaint();
         });
         self.progress = (0, 0);
-        self.job = Some(Job::new(rx, cancel, if maps { "Song maps" } else { "Lyrics" }));
+        let label = if x.songmaps {
+            "Song maps"
+        } else if x.lyrics {
+            "Lyrics"
+        } else {
+            "Covers"
+        };
+        self.job = Some(Job::new(rx, cancel, label));
     }
 
     fn start_sync(&mut self, ctx: &egui::Context, plan: SyncPlan, delete_extra: bool) {
@@ -2273,7 +2342,7 @@ impl App {
         };
         let (tx, rx) = channel();
         let ctx = ctx.clone();
-        let (lrclib, songmaps, lyrics) = (self.lrclib, self.songmaps, self.lyrics);
+        let mut x = self.extras();
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel2 = cancel.clone();
         std::thread::spawn(move || {
@@ -2293,7 +2362,8 @@ impl App {
                     },
                 )?;
                 let pairs = neuros_core::songmap::sync_pairs(&plan, &rep);
-                run_extras(fs.as_ref(), &pairs, songmaps, lyrics, lrclib, opts.build.accents, &cancel2, &tx, &ctx);
+                x.accents = opts.build.accents;
+                run_extras(fs.as_ref(), &pairs, x, &cancel2, &tx, &ctx);
                 fs.finish()?;
                 Ok::<_, neuros_core::Error>(rep)
             })()
@@ -2318,11 +2388,14 @@ impl App {
         let mode_raw = self.mode == Mode::Raw;
         let mut compare = false;
         let mut go: Option<(SyncPlan, bool)> = None;
-        let mut extras: Option<(SyncPlan, bool, bool)> = None;
+        let mut extras: Option<(SyncPlan, Extras)> = None;
+        let only = Extras { songmaps: false, lyrics: false, covers: false, ..self.extras() };
         let mut close = false;
         let songmaps = &mut self.songmaps;
         let lyrics = &mut self.lyrics;
         let lrclib = &mut self.lrclib;
+        let covers = &mut self.covers;
+        let cover_lookup = &mut self.cover_lookup;
         let d = self.sync.as_mut().unwrap();
         let resp = egui::Modal::new(egui::Id::unique("sync")).show(ctx, |ui| {
             ui.set_width(860.0);
@@ -2402,6 +2475,34 @@ impl App {
                                     .changed()
                                 {
                                     set_flag(LRCLIB_FILE, *lrclib);
+                                }
+                            });
+                        });
+                        if ui
+                            .checkbox(covers, "Make album covers (the bobris firmware's Cover screen)")
+                            .on_hover_text(
+                                "From pictures in the songs' tags and image files in their folders (cover.jpg, \
+                                 folder.jpg…); turned into 112 × 112 black and white and written to artwork.dat on the \
+                                 Neuros (about 1.5 KB an album).",
+                            )
+                            .changed()
+                        {
+                            set_flag(NO_COVERS_FILE, !*covers);
+                        }
+                        ui.add_enabled_ui(*covers, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add_space(24.0);
+                                if ui
+                                    .checkbox(cover_lookup, "and look up missing ones on the Cover Art Archive")
+                                    .on_hover_text(
+                                        "Albums with no picture in the tags or the folder are looked up on MusicBrainz \
+                                         (musicbrainz.org) by album artist and album (that is all it is sent), and their \
+                                         front cover taken from the Cover Art Archive. About one album a second; each \
+                                         album is asked once. Cancel stops it; the covers found so far are kept.",
+                                    )
+                                    .changed()
+                                {
+                                    set_flag(COVER_LOOKUP_FILE, *cover_lookup);
                                 }
                             });
                         });
@@ -2554,7 +2655,7 @@ impl App {
                         .on_hover_text("Make song maps for the songs already on the Neuros; copies nothing.")
                         .clicked()
                     {
-                        extras = Some((plan.clone(), true, false));
+                        extras = Some((plan.clone(), Extras { songmaps: true, ..only }));
                     }
                     if ui
                         .add_enabled(!busy, egui::Button::new("Lyrics only"))
@@ -2564,7 +2665,17 @@ impl App {
                         )
                         .clicked()
                     {
-                        extras = Some((plan.clone(), false, true));
+                        extras = Some((plan.clone(), Extras { lyrics: true, ..only }));
+                    }
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Covers only"))
+                        .on_hover_text(
+                            "Make album covers for the songs already on the Neuros (and with the Cover Art Archive \
+                             ticked, look up the missing ones); copies nothing.",
+                        )
+                        .clicked()
+                    {
+                        extras = Some((plan.clone(), Extras { covers: true, ..only }));
                     }
                 }
                 if ui.button("Cancel").clicked() {
@@ -2580,8 +2691,8 @@ impl App {
         } else if let Some((plan, del)) = go {
             self.sync = None;
             self.start_sync(ctx, plan, del);
-        } else if let Some((plan, maps, lyr)) = extras {
-            self.start_extras(ctx, &plan, maps, lyr);
+        } else if let Some((plan, x)) = extras {
+            self.start_extras(ctx, &plan, x);
         } else if close {
             if let Some(job) = &self.job {
                 job.cancel.store(true, Ordering::Relaxed);
@@ -2591,22 +2702,19 @@ impl App {
     }
 }
 
-/// Song maps and/or lyrics for these (PC file, Neuros path) pairs, as the
-/// last steps of a sync or on their own.  Failures are logged, not
-/// returned: the sync itself already succeeded.  Cancel stops the lyrics.
-#[allow(clippy::too_many_arguments)]
+/// Song maps, lyrics and/or covers for these (PC file, Neuros path) pairs,
+/// as the last steps of a sync or on their own.  Failures are logged, not
+/// returned: the sync itself already succeeded.  Cancel stops the lyrics
+/// and covers.
 fn run_extras(
     fs: &dyn neuros_core::vfs::Vfs,
     pairs: &[(PathBuf, String)],
-    songmaps: bool,
-    lyrics: bool,
-    lrclib: bool,
-    accents: bool,
+    x: Extras,
     cancel: &AtomicBool,
     tx: &std::sync::mpsc::Sender<Msg>,
     ctx: &egui::Context,
 ) {
-    if songmaps {
+    if x.songmaps {
         let _ = tx.send(Msg::Phase("Song maps"));
         let never = AtomicBool::new(false);
         let note = match neuros_core::songmap::update(fs, pairs, &never, |d, t| {
@@ -2621,9 +2729,9 @@ fn run_extras(
         };
         let _ = tx.send(Msg::Note(note));
     }
-    if lyrics {
+    if x.lyrics && !cancel.load(Ordering::Relaxed) {
         let _ = tx.send(Msg::Phase("Lyrics"));
-        let note = match neuros_core::lyrics::update(fs, pairs, lrclib, accents, cancel, |d, t| {
+        let note = match neuros_core::lyrics::update(fs, pairs, x.lrclib, x.accents, cancel, |d, t| {
             let _ = tx.send(Msg::Progress(d, t));
             ctx.request_repaint();
         }) {
@@ -2635,7 +2743,10 @@ fn run_extras(
                 r.from_lrclib,
                 r.missing,
                 if r.failed > 0 {
-                    format!(" {} couldn't be looked up (network trouble); run it again to retry them.", r.failed)
+                    format!(
+                        " {} couldn't be looked up (server or network trouble); they are asked again in a week.",
+                        r.failed
+                    )
                 } else {
                     String::new()
                 }
@@ -2645,6 +2756,37 @@ fn run_extras(
             }
             Err(e) => {
                 format!("Lyrics: stopped ({e}). The ones found so far are on the Neuros; run it again later to go on.")
+            }
+        };
+        let _ = tx.send(Msg::Note(note));
+    }
+    if x.covers && !cancel.load(Ordering::Relaxed) {
+        let _ = tx.send(Msg::Phase("Covers"));
+        let note = match neuros_core::artwork::update(fs, pairs, x.cover_lookup, cancel, |d, t| {
+            let _ = tx.send(Msg::Progress(d, t));
+            ctx.request_repaint();
+        }) {
+            Ok(r) => format!(
+                "Covers: {} songs have a cover ({} from tags, {} from image files, {} from the Cover Art Archive), {} without.{}",
+                r.with_cover,
+                r.from_tags,
+                r.from_folder,
+                r.from_online,
+                r.missing,
+                if r.failed > 0 {
+                    format!(
+                        " {} albums couldn't be looked up (server or network trouble); they are asked again in a week.",
+                        r.failed
+                    )
+                } else {
+                    String::new()
+                }
+            ),
+            Err(_) if cancel.load(Ordering::Relaxed) => {
+                "Covers: stopped. The ones found so far are on the Neuros; run it again to go on.".to_string()
+            }
+            Err(e) => {
+                format!("Covers: stopped ({e}). The ones found so far are on the Neuros; run it again later to go on.")
             }
         };
         let _ = tx.send(Msg::Note(note));

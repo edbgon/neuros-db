@@ -3,6 +3,7 @@
 //! Format reference: positron's developer guide (doc/database.html,
 //! mdb.html, sai.html, pai.html, quirks.html).
 
+pub mod artwork;
 pub mod asf;
 pub mod builder;
 pub mod charset;

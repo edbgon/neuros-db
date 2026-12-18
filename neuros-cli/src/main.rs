@@ -184,6 +184,14 @@ enum Cmd {
         /// about 85 songs a minute, each asked once.
         #[arg(long)]
         lrclib: bool,
+        /// Don't make album covers (the bobris firmware's Cover screen).
+        #[arg(long)]
+        no_covers: bool,
+        /// Also look up covers on the Cover Art Archive (via MusicBrainz)
+        /// for albums with no picture in the tags or the folder. Sends album
+        /// artist and album; one album a second, each asked once.
+        #[arg(long)]
+        cover_lookup: bool,
     },
     /// Gather synced lyrics (lyrics.dat) for a device already synced from
     /// PC_FOLDER: .lrc files next to the songs, lyrics tags, and with
@@ -200,6 +208,23 @@ enum Cmd {
         /// album and length; about 85 songs a minute, each asked once.
         #[arg(long)]
         lrclib: bool,
+    },
+    /// Make album covers (artwork.dat) for a device already synced from
+    /// PC_FOLDER: pictures in the tags, image files in the song folders
+    /// (cover.jpg, folder.jpg...), and with --cover-lookup, the Cover Art
+    /// Archive. Stop with Ctrl-C and run again to go on.
+    Covers {
+        #[command(flatten)]
+        target: Target,
+        /// Music folder on this computer.
+        pc_folder: PathBuf,
+        /// Device folder it was synced into.
+        #[arg(long, default_value = "MUSIC")]
+        to: String,
+        /// Also look up albums on the Cover Art Archive (via MusicBrainz).
+        /// Sends album artist and album; one album a second, each asked once.
+        #[arg(long)]
+        cover_lookup: bool,
     },
     /// Make song maps (songmap.dat) for a device already synced from PC_FOLDER.
     Songmap {
@@ -331,7 +356,31 @@ fn lyrics(vfs: &dyn Vfs, pairs: &[(PathBuf, String)], online: bool, accents: boo
         r.with_lyrics, r.from_files, r.from_tags, r.from_lrclib, r.asked, r.missing
     );
     if r.failed > 0 {
-        println!("lyrics: {} songs couldn't be looked up (network trouble); run again to retry them", r.failed);
+        println!(
+            "lyrics: {} songs couldn't be looked up (server or network trouble); they are asked again in a week",
+            r.failed
+        );
+    }
+    Ok(())
+}
+
+fn covers(vfs: &dyn Vfs, pairs: &[(PathBuf, String)], online: bool, cancel: &AtomicBool) -> Result<()> {
+    let r = neuros_core::artwork::update(vfs, pairs, online, cancel, |d, t| {
+        if d % 25 == 0 || d == t {
+            eprint!("\rcovers: {d}/{t}      ");
+        }
+    });
+    eprintln!();
+    let r = r?;
+    println!(
+        "covers: {} songs have a cover ({} from tags, {} from image files, {} from the Cover Art Archive; looked up {} albums now), {} without",
+        r.with_cover, r.from_tags, r.from_folder, r.from_online, r.asked, r.missing
+    );
+    if r.failed > 0 {
+        println!(
+            "covers: {} albums couldn't be looked up (server or network trouble); they are asked again in a week",
+            r.failed
+        );
     }
     Ok(())
 }
@@ -537,7 +586,20 @@ fn main() -> Result<()> {
             }
             println!("added {} file(s); database has {} tracks", r.added.len(), r.tracks_written);
         }
-        Cmd::Sync { target, pc_folder, to, delete, keep_dupes, dry_run, no_backup, no_songmap, no_lyrics, lrclib } => {
+        Cmd::Sync {
+            target,
+            pc_folder,
+            to,
+            delete,
+            keep_dupes,
+            dry_run,
+            no_backup,
+            no_songmap,
+            no_lyrics,
+            lrclib,
+            no_covers,
+            cover_lookup,
+        } => {
             let (_, vfs, info) = open(&target, !dry_run)?;
             print_info(&info);
             let cancel = AtomicBool::new(false);
@@ -626,6 +688,9 @@ fn main() -> Result<()> {
             if !no_lyrics {
                 lyrics(vfs.as_ref(), &pairs, lrclib, info.accents, &cancel)?;
             }
+            if !no_covers {
+                covers(vfs.as_ref(), &pairs, cover_lookup, &cancel)?;
+            }
             vfs.finish().context("flushing to disk")?;
             println!("copied {}, removed {}; database has {} tracks", r.added.len(), r.deleted.len(), r.tracks_written);
         }
@@ -677,6 +742,31 @@ fn main() -> Result<()> {
                 .map(|e| (e.host.clone(), e.dest.clone()))
                 .collect();
             lyrics(vfs.as_ref(), &pairs, lrclib, info.accents, &cancel)?;
+            vfs.finish().context("flushing to disk")?;
+        }
+        Cmd::Covers { target, pc_folder, to, cover_lookup } => {
+            let (_, vfs, info) = open(&target, true)?;
+            print_info(&info);
+            let cancel = AtomicBool::new(false);
+            let known = info
+                .existing
+                .as_ref()
+                .map(|db| db.tracks().iter().map(|t| t.to_track()).collect::<Vec<_>>())
+                .unwrap_or_default();
+            let plan =
+                neuros_core::sync::plan_sync(vfs.as_ref(), &known, &pc_folder, &to, true, true, &cancel, |d, t| {
+                    if d % 50 == 0 || d == t {
+                        eprint!("\rcomparing {d}/{t}");
+                    }
+                })?;
+            eprintln!();
+            let pairs: Vec<_> = plan
+                .entries
+                .iter()
+                .filter(|e| e.action == neuros_core::sync::SyncAction::Unchanged)
+                .map(|e| (e.host.clone(), e.dest.clone()))
+                .collect();
+            covers(vfs.as_ref(), &pairs, cover_lookup, &cancel)?;
             vfs.finish().context("flushing to disk")?;
         }
         Cmd::FixText { target, dry_run, no_backup } => {
